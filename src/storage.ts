@@ -47,7 +47,6 @@ export function acquireWriterLock(directory: string) {
 export function validateState(data: any) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('invalid state object')
   if (data.proxy !== undefined && (!data.proxy || typeof data.proxy.enabled !== 'boolean' || typeof data.proxy.upstream !== 'string')) throw new Error('invalid proxy settings')
-  if (data.dailyRetentionDays !== undefined && (!Number.isInteger(data.dailyRetentionDays) || data.dailyRetentionDays < 0)) throw new Error('invalid daily retention')
   if (data.exclude !== undefined) normalizeRules(data.exclude)
   if (data.mode !== undefined && !['off', 'direct', 'external', 'global'].includes(data.mode)) throw new Error('invalid state mode')
   for (const key of ['upstream', 'selected']) if (data[key] !== undefined && typeof data[key] !== 'string') throw new Error(`invalid state ${key}`)
@@ -57,11 +56,11 @@ export function validateState(data: any) {
   if (data.subscription !== undefined && (!data.subscription || typeof data.subscription !== 'object' || Array.isArray(data.subscription) || typeof data.subscription.url !== 'string')) throw new Error('invalid state subscription')
 }
 
-/** Independent snapshots: valid new data wins, invalid new data can recover from legacy. */
-export function migrateStorage(directory: string, legacy: string, validateStatistics: (data: any) => void, log: (message: string) => void, warn: (message: string) => void) {
+/** Configuration migration only. Historical JSON statistics are deliberately untouched. */
+export function migrateStorage(directory: string, legacy: string, log: (message: string) => void, warn: (message: string) => void) {
   secureDirectory(directory)
-  for (const name of ['state.json', 'stats.json']) {
-    const validate = name === 'state.json' ? validateState : validateStatistics
+  for (const name of ['state.json']) {
+    const validate = validateState
     const target = path.join(directory, name)
     let validNew = false
     try {

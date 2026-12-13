@@ -6,7 +6,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { acquireWriterLock, atomicWrite, migrateStorage, validateState } from '../lib/storage.js'
-import { createStatisticsStore, validateStatistics } from '../lib/statistics.js'
+
 import { createRecorder } from '../lib/proxy.js'
 
 function fixture(t) {
@@ -21,7 +21,7 @@ function fixture(t) {
   const { now, rate, connections, ...stats } = recorder.snapshot()
   const snapshot = { version: 1, stats: { ...stats, connections: { total: connections.total } }, fallback: { count: 2, lastAt: 10, lastHost: 'gateway.example' }, blocked: { count: 1, lastAt: 11, lastHost: 'blocked.example' } }
   const logs = []
-  return { old, next, snapshot, logs, migrate: () => migrateStorage(next, old, validateStatistics, s => logs.push(s), s => logs.push(s)) }
+  return { old, next, snapshot, logs, migrate: () => migrateStorage(next, old, s => logs.push(s), s => logs.push(s)) }
 }
 
 for (const files of [['state.json'], ['stats.json'], ['state.json', 'stats.json']]) {
@@ -29,19 +29,20 @@ for (const files of [['state.json'], ['stats.json'], ['state.json', 'stats.json'
     const f = fixture(t)
     for (const file of files) writeFileSync(path.join(f.old, file), JSON.stringify(file === 'stats.json' ? f.snapshot : { mode: 'global', upstream: 'http://user:secret@proxy.example:80' }))
     f.migrate()
-    for (const file of files) {
+    assert.equal(existsSync(path.join(f.next,'stats.json')),false)
+    for (const file of files.filter(f=>f==='state.json')) {
       assert.equal(readFileSync(path.join(f.next, file), 'utf8'), readFileSync(path.join(f.old, file), 'utf8'))
       if (process.platform !== 'win32') assert.equal(statSync(path.join(f.next, file)).mode & 0o777, 0o600)
     }
     if (process.platform !== 'win32') assert.equal(statSync(f.next).mode & 0o777, 0o700)
     assert.ok(f.logs.every(line => !line.includes('secret')))
-    const before = files.map(file => readFileSync(path.join(f.next, file), 'utf8'))
+    const before = files.filter(f=>f==='state.json').map(file => readFileSync(path.join(f.next, file), 'utf8'))
     f.migrate()
-    assert.deepEqual(files.map(file => readFileSync(path.join(f.next, file), 'utf8')), before)
+    assert.deepEqual(files.filter(f=>f==='state.json').map(file => readFileSync(path.join(f.next, file), 'utf8')), before)
   })
 }
 
-test('valid new snapshots win independently; invalid new statistics recover without aggregation', t => {
+test('valid configuration wins while all existing JSON statistics remain untouched', t => {
   const f = fixture(t)
   writeFileSync(path.join(f.old, 'state.json'), JSON.stringify({ mode: 'global' }))
   writeFileSync(path.join(f.next, 'state.json'), JSON.stringify({ mode: 'direct' }))
@@ -52,17 +53,10 @@ test('valid new snapshots win independently; invalid new statistics recover with
   writeFileSync(path.join(f.next, 'stats.json'), JSON.stringify(newer))
   f.migrate()
   assert.equal(JSON.parse(readFileSync(path.join(f.next, 'stats.json'), 'utf8')).stats.totals.down, 200)
-  for (const broken of ['{broken', JSON.stringify({ ...f.snapshot, version: 2 }), JSON.stringify({ ...f.snapshot, stats: { ...f.snapshot.stats, hosts: [null] } })]) {
-    writeFileSync(path.join(f.next, 'stats.json'), broken)
-    f.migrate()
-    const recorder = createRecorder(() => 1_000_000)
-    const store = createStatisticsStore({ file: path.join(f.next, 'stats.json'), recorder, fallback: { count: 0, lastAt: 0, lastHost: '' }, blocked: { count: 0, lastAt: 0, lastHost: '' }, warn: () => {} })
-    assert.deepEqual(recorder.snapshot().totals, f.snapshot.stats.totals)
-    assert.equal(recorder.snapshot().startedAt, f.snapshot.stats.startedAt)
-    store.close()
-    f.migrate()
-    assert.equal(JSON.parse(readFileSync(path.join(f.next, 'stats.json'), 'utf8')).stats.totals.down, 75)
-  }
+  writeFileSync(path.join(f.next,'stats.json'),'{broken')
+  f.migrate()
+  assert.equal(readFileSync(path.join(f.next,'stats.json'),'utf8'),'{broken')
+
 })
 
 test('migration failure and rejected legacy schema preserve original source', t => {
@@ -72,7 +66,7 @@ test('migration failure and rejected legacy schema preserve original source', t 
   mkdirSync(path.join(f.next, 'stats.json'))
   f.migrate()
   assert.equal(readFileSync(path.join(f.old, 'stats.json'), 'utf8'), source)
-  assert.ok(f.logs.some(line => line.includes('Cannot migrate')))
+  assert.equal(f.logs.length,0)
   assert.equal(readdirSync(f.next).filter(name => name.endsWith('.tmp')).length, 0)
   rmSync(path.join(f.next, 'stats.json'), { recursive: true })
   writeFileSync(path.join(f.old, 'stats.json'), JSON.stringify({ ...f.snapshot, version: 99 }))

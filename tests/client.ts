@@ -166,7 +166,7 @@ try {
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { language: 'en' } })
   hookIndex = 0
   const analyticsMarkup = renderToStaticMarkup(React.createElement(loadedPanel))
-  for (const label of ['Cumulative total', 'Cumulative download', 'Cumulative upload', 'Active connections', 'Recent 180 seconds throughput', 'Per-domain traffic statistics', 'Upload / download distribution', 'Measured route distribution', 'Route and connection details']) assert.ok(analyticsMarkup.includes(label), label)
+  for (const label of ['Traffic', 'Proxy settings', 'Saved meters', 'Temporary second-level capture', 'Exports and storage', 'Export hosts', 'Export minutes', 'Exact host filter', 'Range total', 'Download', 'Upload', 'Active connections', 'Recent 180 seconds throughput', 'Per-domain traffic statistics', 'Upload / download distribution', 'Measured route distribution', 'Route and connection details']) assert.ok(analyticsMarkup.includes(label), label)
   assert.ok(analyticsMarkup.includes('alpha.example.com'))
   assert.ok(analyticsMarkup.includes('beta.example.com'))
   assert.ok(analyticsMarkup.includes('75.0%'))
@@ -183,7 +183,7 @@ try {
   const chineseMarkup = renderToStaticMarkup(React.createElement(loadedPanel))
   assert.match(chineseMarkup, /分域名流量统计/)
   assert.match(chineseMarkup, /域名流量明细/)
-  assert.match(chineseMarkup, /累计总流量/)
+  assert.match(chineseMarkup, /范围总流量/)
 
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { language: 'en' } })
   hookIndex = 0
@@ -194,7 +194,7 @@ try {
   analytics.props.onSort('downloadBytes')
   assert.deepEqual(updates.slice(-2), [{ index: 6, next: 'downloadBytes' }, { index: 8, next: 0 }])
   analytics.props.rangeControl.props.onChange({ target: { value: '7d' } })
-  assert.deepEqual(updates.slice(-3), [{ index: 4, next: '7d' }, { index: 5, next: 'hour' }, { index: 8, next: 0 }])
+  assert.deepEqual(updates.slice(-3), [{ index: 4, next: '7d' }, { index: 5, next: 'auto' }, { index: 8, next: 0 }])
   assert.equal(analytics.props.previous.props.disabled, true)
   assert.equal(analytics.props.next.props.disabled, true)
 

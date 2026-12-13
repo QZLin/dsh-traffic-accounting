@@ -1,58 +1,175 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createRecorder } from '../lib/proxy.js'
-import { queryTraffic } from '../lib/reports.js'
-
-test('persisted history aggregates once at each resolution, compacts without altering totals', () => {
-  let now = Date.UTC(2026, 0, 1)
-  const recorder = createRecorder(() => now)
-  recorder.request('a.example', 'upstream', 'enabled'); recorder.traffic('a.example', 'upstream', 'enabled', 10, 20)
-  now += 61000
-  recorder.traffic('a.example', 'upstream', 'enabled', 3, 4)
-  let stats = recorder.snapshot()
-  assert.equal(stats.history.minute.length, 2); assert.equal(stats.history.hour.length, 1); assert.equal(stats.history.day.length, 1)
-  assert.deepEqual(stats.history.day[0], { t: Date.UTC(2026, 0, 1) / 1000, up: 13, down: 24, req: 1 })
-  const restored = createRecorder(() => now); restored.restore(stats)
-  assert.deepEqual(restored.snapshot().history, stats.history)
-  assert.equal(queryTraffic(restored.snapshot(), { range: 'session' }).totals.totalBytes, 0)
-  now += 100 * 86400000
-  stats = restored.snapshot()
-  assert.equal(stats.history.minute.length, 0); assert.equal(stats.history.hour.length, 0); assert.equal(stats.history.day.length, 1)
-  assert.equal(stats.totals.up, 13); assert.equal(stats.totals.down, 24)
-  const bounded = createRecorder(() => now, 30); bounded.restore(stats)
-  assert.equal(bounded.snapshot().history.day.length, 0); assert.deepEqual(bounded.snapshot().totals, stats.totals)
-  restored.reset(); assert.equal(restored.snapshot().history.day.length, 0); assert.equal(restored.snapshot().totals.req, 0)
+import { mkdtempSync, rmSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { Ledger } from '../lib/ledger.js'
+import { queryTraffic, boundaries } from '../lib/reports.js'
+function fixture(t) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'traffic-query-'))
+  const db = new Ledger(path.join(dir, 'traffic.sqlite'))
+  t.after(() => {
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  return db
+}
+const base = Date.UTC(2026, 0, 1)
+test('minute/hour/day, exact host, routes, denominator, stable sorting and pagination', (t) => {
+  const db = fixture(t)
+  for (const r of [
+    {
+      time: base,
+      host: 'a.example',
+      route: 'upstream',
+      up: 10,
+      down: 20,
+      req: 1,
+    },
+    {
+      time: base + 61000,
+      host: 'a.example',
+      route: 'direct',
+      up: 30,
+      down: 40,
+      req: 2,
+    },
+    {
+      time: base + 3600000,
+      host: 'b.example',
+      route: 'upstream',
+      up: 50,
+      down: 50,
+      req: 1,
+    },
+  ])
+    db.record(r)
+  db.flush()
+  const args = { fromMs: base, toMs: base + 86400000 }
+  const report = queryTraffic(db, args)
+  assert.equal(report.totals!.totalBytes, 200)
+  assert.equal(report.hostCount, 2)
+  assert.equal(report.hosts[0].host, 'a.example')
+  assert.equal(report.hosts[0].routes.length, 2)
+  assert.equal(report.hosts[0].share, 50)
+  assert.equal(
+    queryTraffic(db, { ...args, search: 'a', limit: 1 }).hosts[0].share,
+    50
+  )
+  assert.equal(
+    queryTraffic(db, { ...args, offset: 1 }).hosts[0].host,
+    'b.example'
+  )
+  assert.equal(queryTraffic(db, { ...args, host: 'example' }).hosts.length, 0)
+  assert.equal(
+    queryTraffic(db, { ...args, resolution: 'minute' }).trends.length,
+    3
+  )
+  assert.equal(
+    queryTraffic(db, { ...args, resolution: 'hour' }).trends.length,
+    2
+  )
+  assert.equal(
+    queryTraffic(db, { ...args, resolution: 'day' }).trends.length,
+    1
+  )
+  assert.equal(report.hosts[0].firstSeen, base)
+  assert.equal(report.hosts[0].lastSeen, base + 60000)
+  assert.equal(
+    queryTraffic(db, { fromMs: base + 60000, toMs: base + 120000 }).totals!
+      .totalBytes,
+    70
+  )
+  assert.equal(
+    queryTraffic(db, { fromMs: base + 120000, toMs: base + 180000 }).hostCount,
+    0
+  )
+})
+test('ranges, calendar timezone, minute alignment, since and duration', (t) => {
+  const db = fixture(t),
+    now = base + 12 * 3600000 + 12345
+  assert.equal(boundaries(db, { range: 'today' }, now).start, base)
+  assert.equal(boundaries(db, { range: 'yesterday' }, now).end, base)
+  assert.equal(
+    boundaries(db, { range: 'today', timezoneOffset: -480 }, now).start,
+    base - 8 * 3600000
+  )
+  assert.equal(
+    boundaries(db, { durationMs: 3600000 }, now).start,
+    base + 11 * 3600000
+  )
+  assert.equal(boundaries(db, { fromMs: base + 1234 }, now).start, base)
+  for (const range of ['all', '1h', '6h', '24h', '7d', '30d'])
+    assert.ok(boundaries(db, { range }, now).end > 0)
+  for (const args of [
+    { fromMs: base, durationMs: 60000 },
+    { range: 'today', markId: 1 },
+    { fromMs: 0, toMs: 0 },
+    { durationMs: 0 },
+    { range: 'bad' },
+    { resolution: 'second' },
+    { unknown: 1 },
+  ])
+    assert.throws(() => boundaries(db, args, now))
+  for (const args of [
+    { sortBy: 'x; DROP TABLE traffic_hosts' },
+    { limit: 0 },
+    { offset: -1 },
+    { search: 1 },
+    { host: 2 },
+  ])
+    assert.throws(() => queryTraffic(db, args))
+})
+test('meters persist, anchor reports and never change traffic totals', (t) => {
+  const db = fixture(t)
+  db.record({
+    time: base,
+    host: 'a',
+    route: 'upstream',
+    up: 10,
+    down: 20,
+    req: 1,
+  })
+  db.flush()
+  db.meter({ name: 'Research', startTimeMs: base })
+  const mark = db.meters()[0]
+  assert.equal(
+    queryTraffic(db, { markId: Number(mark.id) }).totals!.totalBytes,
+    30
+  )
+  db.meter({ id: Number(mark.id), name: 'Renamed' })
+  assert.equal(db.meters()[0].name, 'Renamed')
+  db.db.prepare('DELETE FROM meter_marks WHERE id=?').run(mark.id)
+  assert.equal(queryTraffic(db).totals!.totalBytes, 30)
+  for (const body of [
+    { name: '' },
+    { name: 'x', startTimeMs: -1 },
+    { name: 'x', startTimeMs: Date.now() + 10000 },
+  ])
+    assert.throws(() => db.meter(body))
 })
 
-test('legacy totals stay intact without fabricated history and reports validate arguments', () => {
-  let now = Date.UTC(2026, 11, 13, 10)
-  const recorder = createRecorder(() => now)
-  recorder.traffic('a.example', 'upstream', 'enabled', 1, 2)
-  const { history, ...legacy } = recorder.snapshot()
-  const upgraded = createRecorder(() => now); upgraded.restore(legacy)
-  assert.deepEqual(upgraded.snapshot().totals, legacy.totals); assert.deepEqual(upgraded.snapshot().history.day, [])
-  upgraded.request('b.example', 'upstream', 'enabled'); upgraded.traffic('b.example', 'upstream', 'enabled', 30, 40)
-  upgraded.traffic('c.example', 'upstream', 'enabled', 100, 1)
-  for (const range of ['session', 'today', '7d', '30d', 'all']) {
-    const report = queryTraffic(upgraded.snapshot(), { range, sortBy: 'uploadBytes' })
-    assert.equal(report.hosts[0].host, 'c.example'); assert.ok(report.coverage.limitations)
-  }
-  assert.equal(queryTraffic(upgraded.snapshot(), { range: 'session', host: 'b.example' }).hosts.length, 1)
-  for (const args of [{ range: 'bad' }, { limit: -1 }, { limit: 401 }, { sortBy: 'bad' }, { groupBy: 'bad' }, { resolution: 'bad' }, { toggle: true }, { host: 2 }]) assert.throws(() => queryTraffic(upgraded.snapshot(), args))
-})
-
-test('domain reports preserve legacy last-route attribution without inventing historical routes', () => {
-  const recorder = createRecorder()
-  recorder.request('api.example.com', 'upstream', 'enabled')
-  recorder.traffic('api.example.com', 'upstream', 'enabled', 10, 90)
-  const snapshot = recorder.snapshot()
-  // Legacy records can have only a last-seen time.
-  delete snapshot.hosts[0].first
-  const cumulative = queryTraffic(snapshot, { range: 'all', host: 'api.example.com' })
-  assert.equal(cumulative.hosts[0].firstSeen, null)
-  assert.equal(cumulative.hosts[0].lastRoute, 'upstream')
-  assert.equal(cumulative.hosts[0].totalBytes, 100)
-  assert.equal(queryTraffic(snapshot, { range: 'today' }).hosts[0].lastRoute, null)
-  assert.equal(queryTraffic(snapshot, { range: 'session' }).hosts[0].lastRoute, null)
-  assert.equal(queryTraffic(snapshot, { host: 'example.com' }).hosts.length, 0, 'domain attribution uses exact destination names')
+test('IANA calendar boundaries handle daylight saving transitions without server timezone drift', (t) => {
+  const db = fixture(t),
+    now = Date.UTC(2026, 2, 8, 18)
+  const today = boundaries(
+    db,
+    { range: 'today', timeZone: 'America/New_York' },
+    now
+  )
+  const yesterday = boundaries(
+    db,
+    { range: 'yesterday', timeZone: 'America/New_York' },
+    now
+  )
+  assert.equal(today.start, Date.UTC(2026, 2, 8, 5))
+  assert.equal(yesterday.start, Date.UTC(2026, 2, 7, 5))
+  assert.equal(yesterday.end, today.start)
+  assert.equal(
+    boundaries(db, { range: 'today', timeZone: 'Asia/Shanghai' }, now).start,
+    Date.UTC(2026, 2, 8, 16)
+  )
+  assert.throws(() =>
+    boundaries(db, { range: 'today', timeZone: 'invalid-zone' }, now)
+  )
 })

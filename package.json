@@ -56,7 +56,7 @@
     "dev": "pnpm build && concurrently \"tsc -p tsconfig.json --watch\" \"tsc -p tsconfig.client.json --watch\"",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json --noEmit && tsc -p tsconfig.tests.json",
     "prepare": "pnpm build",
-    "test": "pnpm build && tsx tests/smoke.ts && tsx tests/upstream.ts && tsx --test tests/statistics.ts tests/storage.ts tests/accounting.ts && tsx tests/host.ts && tsx --test tests/exclusions.ts tests/history.ts && tsx tests/client.ts",
+    "test": "pnpm build && tsx tests/smoke.ts && tsx tests/upstream.ts && tsx --test tests/statistics.ts tests/storage.ts tests/accounting.ts tests/ledger.ts tests/api.ts && tsx tests/host.ts && tsx --test tests/exclusions.ts tests/history.ts && tsx tests/client.ts",
     "bench": "pnpm build && tsx tests/bench.ts"
   },
   "devDependencies": {

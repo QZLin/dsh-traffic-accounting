@@ -4,18 +4,39 @@ import https from 'node:https'
 import net from 'node:net'
 import tls from 'node:tls'
 import test from 'node:test'
+import {mkdtempSync,rmSync} from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import {Ledger} from '../lib/ledger.js'
+import {queryLedger} from '../lib/queries.js'
 import { createProxyServer, createRecorder } from '../lib/proxy.js'
 import { TEST_CERT, TEST_KEY } from './tls-fixture.js'
 
 const listen = (server: net.Server) => new Promise<number>(resolve => server.listen(0, '127.0.0.1', () => resolve((server.address() as net.AddressInfo).port)))
 const close = (server) => new Promise<void>(resolve => { server.closeAllConnections?.(); server.close(() => resolve()) })
 
+function persistentRecorder(t) {
+  const directory=mkdtempSync(path.join(os.tmpdir(),'traffic-accounting-integration-'))
+  const ledger=new Ledger(path.join(directory,'traffic.sqlite'))
+  const recorder=createRecorder(undefined,event=>ledger.record(event))
+  const liveSnapshot=recorder.snapshot.bind(recorder)
+  recorder.snapshot=(options={})=>{
+    const live=liveSnapshot(options);ledger.flush()
+    const report=queryLedger(ledger)
+    assert.deepEqual({up:report.totals!.uploadBytes,down:report.totals!.downloadBytes,req:report.totals!.transactions},live.totals,'SQLite persists the same observed stream measurements')
+    for(const host of live.hosts)assert.ok(report.hosts.some(row=>row.host===host.host),'SQLite preserves actual destination identity')
+    return live
+  }
+  t.after(()=>{recorder.snapshot();ledger.close();rmSync(directory,{recursive:true,force:true})})
+  return recorder
+}
+
 for (const protocol of ['direct', 'upstream', 'https']) {
   test(`HTTP body byte direction and host/route attribution: ${protocol}`, async t => {
     const route = protocol === 'direct' ? 'direct' : 'upstream'
     const origin = http.createServer((req, res) => { req.resume(); req.on('end', () => res.end('download')) })
     const port = await listen(origin); t.after(() => close(origin))
-    const recorder = createRecorder()
+    const recorder = persistentRecorder(t)
     // A real HTTP upstream forwards the request to the destination.
     const handler = (req, res) => {
       const url = new URL(req.url)
@@ -46,7 +67,7 @@ test('multiple HTTPS requests over one encrypted CONNECT count one tunnel', asyn
   let hits = 0
   const origin = https.createServer({ key: TEST_KEY, cert: TEST_CERT }, (req, res) => { hits += 1; res.end('encrypted download') })
   const port = await listen(origin); t.after(() => close(origin))
-  const recorder = createRecorder()
+  const recorder = persistentRecorder(t)
   const proxy = createProxyServer({ recorder, route: () => 'direct', mode: () => 'direct' })
   const proxyPort = await listen(proxy); t.after(() => close(proxy))
   const socket = net.connect({ host: '127.0.0.1', port: proxyPort })
@@ -98,7 +119,7 @@ test('interrupted download retains observed bytes and closes the transaction', a
     res.on('close', () => clearTimeout(timer))
   })
   const port = await listen(origin); t.after(() => close(origin))
-  const recorder = createRecorder()
+  const recorder = persistentRecorder(t)
   const proxy = createProxyServer({ recorder, route: () => 'direct', mode: () => 'direct' })
   const proxyPort = await listen(proxy); t.after(() => close(proxy))
   await new Promise<void>((resolve, reject) => {
@@ -115,7 +136,7 @@ test('interrupted download retains observed bytes and closes the transaction', a
 })
 
 test('blocked transfers record a transaction without delivered bytes', async t => {
-  const recorder = createRecorder()
+  const recorder = persistentRecorder(t)
   const proxy = createProxyServer({ recorder, route: () => 'blocked', mode: () => 'global' })
   const port = await listen(proxy); t.after(() => close(proxy))
   const status = await new Promise<number>((resolve, reject) => {

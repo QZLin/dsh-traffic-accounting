@@ -114,11 +114,18 @@ const upstream = http.createServer((req, res) => {
 })
 const upstreamPort = await listen(upstream)
 
-const recorderDirect = createRecorder()
+const {Ledger:WireLedger}=await import('../lib/ledger.js')
+const wireFs=await import('node:fs'),wireOs=await import('node:os'),wirePath=await import('node:path')
+const wireDirectory=wireFs.mkdtempSync(wirePath.join(wireOs.tmpdir(),'traffic-wire-bench-'))
+const directLedger=new WireLedger(wirePath.join(wireDirectory,'direct.sqlite'))
+const upstreamLedger=new WireLedger(wirePath.join(wireDirectory,'upstream.sqlite'))
+const wireFlush=setInterval(()=>{directLedger.flush(2000);upstreamLedger.flush(2000)},1000)
+wireFlush.unref()
+const recorderDirect = createRecorder(undefined,event=>directLedger.record(event))
 const proxyDirect = createProxyServer({ recorder: recorderDirect, route: () => 'direct', mode: () => 'direct' })
 const proxyDirectPort = await listen(proxyDirect)
 
-const recorderUpstream = createRecorder()
+const recorderUpstream = createRecorder(undefined,event=>upstreamLedger.record(event))
 const proxyUpstream = createProxyServer({
   recorder: recorderUpstream,
   route: () => 'upstream',
@@ -258,3 +265,36 @@ await Promise.all([
   new Promise(resolve => origin.close(resolve)),
   new Promise(resolve => upstream.close(resolve)),
 ])
+
+clearInterval(wireFlush)
+for(const [database,recorder] of [[directLedger,recorderDirect],[upstreamLedger,recorderUpstream]] as const){
+  database.flush()
+  if(database.error)throw new Error(database.error)
+  if(database.summary().totals.down!==recorder.snapshot().totals.down)throw new Error('Proxy SQLite byte accounting mismatch')
+  database.close()
+}
+wireFs.rmSync(wireDirectory,{recursive:true,force:true})
+console.log('Proxy SQLite accounting: verified for both measured transport paths')
+
+// Exercise the actual permanent ledger with a cardinality well beyond the old live host cache.
+const { Ledger } = await import('../lib/ledger.js')
+const { queryLedger } = await import('../lib/queries.js')
+const fs = await import('node:fs')
+const os = await import('node:os')
+const path = await import('node:path')
+const ledgerDirectory = fs.mkdtempSync(path.join(os.tmpdir(),'traffic-sql-bench-'))
+const ledger = new Ledger(path.join(ledgerDirectory,'traffic.sqlite'))
+try {
+  const base=Date.UTC(2026,0,1), started=performance.now()
+  for(let minute=0;minute<10;minute++)for(let host=0;host<10000;host++)ledger.record({time:base+minute*60000,host:`host-${host}.example`,route:'upstream',up:1024,down:4096,req:1})
+  while(ledger.pending.size){ledger.flush(2000);if(ledger.error)break;await new Promise<void>(resolve=>setImmediate(resolve))}
+  if(ledger.error)throw new Error(ledger.error)
+  const writeMs=performance.now()-started, queryStart=performance.now()
+  const report=queryLedger(ledger,{fromMs:base,toMs:base+10*60000,limit:50,offset:5000})
+  if(report.hostCount!==10000||report.totals!.transactions!==100000)throw new Error('SQLite benchmark aggregation mismatch')
+  const queryMs=performance.now()-queryStart
+  console.log(`\nSQLite: 100,000 buckets / 10,000 hosts, record+flush ${writeMs.toFixed(1)} ms, paginated range report ${queryMs.toFixed(1)} ms`)
+  const plan=ledger.db.prepare('EXPLAIN QUERY PLAN SELECT SUM(upload_bytes) FROM traffic_minute_buckets WHERE host_id=? AND minute_start_ms>=? AND minute_start_ms<?').all(1,base,base+60000)
+  if(!plan.some(row=>String(row.detail).includes('host_time')))throw new Error('Host/time index was not used')
+  console.log('SQLite host/time index: verified')
+} finally { ledger.close();fs.rmSync(ledgerDirectory,{recursive:true,force:true}) }

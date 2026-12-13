@@ -46,7 +46,7 @@ const ctx = {
 try {
   await apply(ctx, { enableTools: true })
   assert.deepEqual(inject, ['webServer']); assert.equal(routes.length, 1); assert.equal(routes[0].path, '/traffic-accounting/api')
-  assert.deepEqual(tools.map(tool => tool.name), ['traffic_status', 'traffic_report', 'traffic_hosts', 'traffic_history'])
+  assert.deepEqual(tools.map(tool => tool.name), ['traffic_status', 'traffic_report', 'traffic_hosts', 'traffic_history', 'traffic_meters'])
   let token = ''
   const call = async (action = 'state', body?, extra = {}) => {
     const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))])
@@ -92,18 +92,19 @@ try {
   slowResponse.end('end')
   assert.equal(await slowBody, 'begin-end', 'active transfer survives upstream change')
   assert.equal((await through('http://next.example/')).body, 'B')
+  await new Promise(resolve=>setTimeout(resolve,1100))
   const report = (await call('report?range=today&sortBy=totalBytes')).payload
   assert.ok(report.totals.totalBytes > 0); assert.ok(report.trends.length > 0)
   assert.equal((await call('report?range=invalid')).status, 400)
   const statusTool = tools.find(tool => tool.name === 'traffic_status')
   const before = readFileSync(path.join(directory, '.dsh/storages/traffic-accounting/state.json'), 'utf8')
-  for (const range of ['session', 'today', '7d', '30d', 'all']) {
+  for (const range of ['today', '7d', '30d', 'all']) {
     const value = await tools.find(tool => tool.name === 'traffic_report').execute({ range, groupBy: 'host', limit: 20 })
     assert.equal(value.range, range); assert.ok(value.totals.totalBytes > 0)
   }
   assert.equal((await tools.find(tool => tool.name === 'traffic_hosts').execute({ host: 'included.example' })).hosts.length, 1)
   await assert.rejects(() => statusTool.execute({ enabled: false }), /no arguments/)
-  await assert.rejects(() => tools.find(tool => tool.name === 'traffic_report').execute({ range: 'bad' }), /invalid range/)
+  await assert.rejects(() => tools.find(tool => tool.name === 'traffic_report').execute({ range: 'bad' }), /Invalid range/)
   assert.equal(readFileSync(path.join(directory, '.dsh/storages/traffic-accounting/state.json'), 'utf8'), before)
   await call('config', { proxy: { upstream: 'socks5://alice:secret@127.0.0.1:9' } })
   const masked = (await call()).payload.proxy.upstream

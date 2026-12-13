@@ -7,7 +7,7 @@ import tls from 'node:tls'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { createStatisticsStore } from '../lib/statistics.js'
+import { Ledger } from '../lib/ledger.js'
 import { spawn } from 'node:child_process'
 import { normalizeRules, isExcluded, DEFAULT_EXCLUSIONS } from '../lib/exclusions.js'
 import { createRecorder, createProxyServer } from '../lib/proxy.js'
@@ -41,8 +41,8 @@ test('HTTP, HTTPS CONNECT and curl bypass both upstream and real recorder', asyn
   const upstreamPort = await listen(upstream); t.after(() => close(upstream))
   const recorder = createRecorder()
   const directory = mkdtempSync(path.join(os.tmpdir(), 'excluded-stats-'))
-  const file = path.join(directory, 'stats.json')
-  const store = createStatisticsStore({ file, recorder, fallback: { count: 0, lastAt: 0, lastHost: '' }, blocked: { count: 0, lastAt: 0, lastHost: '' }, warn: message => { throw new Error(message) } })
+  const file = path.join(directory, 'traffic.sqlite')
+  const store = new Ledger(file)
   t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }) })
   const counted = new Proxy(recorder, { get(target, key) { const value = target[key]; return ['request', 'traffic', 'connection'].includes(String(key)) ? (...args) => { recordings++; return value(...args) } : value } })
   let enabled = true, rules = normalizeRules(['127.0.0.0/8'])
@@ -75,10 +75,8 @@ test('HTTP, HTTPS CONNECT and curl bypass both upstream and real recorder', asyn
   assert.equal(upstreamHits, 0)
   const empty = recorder.snapshot()
   assert.deepEqual(empty.totals, { up: 0, down: 0, req: 0 }); assert.equal(empty.connections.total, 0); assert.deepEqual(empty.hosts, []); assert.equal(empty.history.day.length, 0)
-  store.flush(true)
-  const persisted = JSON.parse(readFileSync(file, 'utf8')).stats
-  assert.deepEqual(persisted.totals, empty.totals); assert.equal(persisted.connections.total, 0)
-  assert.deepEqual(persisted.hosts, []); assert.deepEqual(persisted.history.hosts, []); assert.deepEqual(persisted.history.day, [])
+  store.flush()
+  assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM traffic_minute_buckets').get()!.n,0)
   rules = []
   assert.equal(await request(`http://127.0.0.1:${originPort}/`), 'upstream')
   assert.equal(upstreamHits, 1); assert.ok(recordings > 0); assert.equal(recorder.snapshot().totals.req, 1)

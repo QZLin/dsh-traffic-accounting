@@ -1,7 +1,7 @@
 /** Persistent byte-level traffic accounting and optional network egress for DeepSeek Harness. */
 
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { createReadStream, existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import net from 'node:net'
 import os from 'node:os'
@@ -10,8 +10,10 @@ import { pathToFileURL } from 'node:url'
 
 import { createProxyServer, createRecorder, isLoopbackHost, normalizeHost, parseAuthority } from './proxy.js'
 import { DEFAULT_EXCLUSIONS, normalizeRules, isExcluded } from './exclusions.js'
-import { queryTraffic } from './reports.js'
-import { createStatisticsStore, validateStatistics } from './statistics.js'
+import { QueryService } from './query-service.js'
+import { Ledger } from './ledger.js'
+import { Captures } from './capture.js'
+
 import { acquireWriterLock, atomicWrite, migrateStorage, validateState } from './storage.js'
 import { parseUpstream } from './upstream.js'
 
@@ -40,7 +42,6 @@ function maskUrl(value: string) {
 export interface PluginConfig {
   proxy: { enabled: boolean; upstream: string }
   exclude: string[]
-  dailyRetentionDays?: number
   /** Register read-only agent tools at startup; disabled by default. */
   enableTools?: boolean
 }
@@ -153,9 +154,12 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
   }
   const storageDir = path.join(os.homedir(), '.dsh', 'storages', 'traffic-accounting')
   const releaseWriter = acquireWriterLock(storageDir)
+  let openedQueries: QueryService | undefined
+  let openedLedger: Ledger | undefined
+  let openedCaptures: Captures | undefined
   let closePlugin: (() => Promise<void>) | undefined
   try {
-  migrateStorage(storageDir, path.join(os.homedir(), '.dsh', 'storages', 'clash-verge'), validateStatistics, log, warn)
+  migrateStorage(storageDir, path.join(os.homedir(), '.dsh', 'storages', 'clash-verge'), log, warn)
   const stateFile = path.join(storageDir, 'state.json')
 
   const loadState = () => {
@@ -180,18 +184,35 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
     merged.exclude = normalizeRules(merged.exclude)
     if (merged.proxy.upstream && !parseUpstream(merged.proxy.upstream)) throw new Error('invalid upstream')
     if (merged.proxy.enabled && !merged.proxy.upstream) merged.proxy.enabled = false
-    return { proxy: merged.proxy, exclude: merged.exclude, dailyRetentionDays: merged.dailyRetentionDays ?? 0 } as PluginConfig
+    return { proxy: merged.proxy, exclude: merged.exclude } as PluginConfig
   }
   const state = loadState()
   const persist = () => atomicWrite(stateFile, JSON.stringify(state, null, 2) + '\n')
   persist()
-  const recorder = createRecorder(undefined, state.dailyRetentionDays ?? 0)
+  const ledger = openedLedger = new Ledger(path.join(storageDir, 'traffic.sqlite'))
+  const captures = openedCaptures = new Captures(storageDir)
+  const queries = openedQueries = new QueryService(ledger.file)
+  const recorder = createRecorder(undefined, event => { ledger.record(event); captures.record(event) })
   const health = { ok: false, checkedAt: 0, latencyMs: 0, error: 'not probed yet' }
   const fallback = { count: 0, lastAt: 0, lastHost: '' }
   const blocked = { count: 0, lastAt: 0, lastHost: '' }
-  const statistics = createStatisticsStore({
-    file: path.join(storageDir, 'stats.json'), recorder, fallback, blocked, warn,
-  })
+  let statisticsTimer
+  let flushRunning=false, stopFlushing=false
+  const flushRuntime=async()=>{
+    if(flushRunning||stopFlushing)return
+    flushRunning=true
+    try {
+      for(const database of [ledger,...captures.pendingLedgers()]){
+        while(!stopFlushing&&database.pending.size){database.flush(2000);if(database.error)break;await new Promise<void>(resolve=>setImmediate(resolve))}
+      }
+    } finally {flushRunning=false}
+  }
+  const onExit = () => {try {captures.close()}catch(e){warn('Cannot close capture: '+e.message)};try{ledger.close()}catch(e){warn('Cannot commit traffic on exit: '+e.message)}}
+  const statistics = {
+    flush: (_force = false) => ledger.flush(),
+    start() { process.on('exit',onExit); statisticsTimer = setInterval(() => { void flushRuntime() }, 1000); statisticsTimer.unref?.() },
+    async close() { stopFlushing=true; process.removeListener('exit',onExit); clearInterval(statisticsTimer); try { await captures.closeAsync() } finally { try {await queries.close()}finally{ledger.close()} } },
+  }
   /**
    * Per-process secret the panel echoes back on every mutation.
    *
@@ -246,7 +267,7 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
     }
     try {
       await stopped
-      statistics.close()
+      await statistics.close()
     } finally {
       process.removeListener('exit', releaseWriter)
       releaseWriter()
@@ -317,16 +338,24 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
     outside: 'Clients ignoring proxy settings and dispatcher bypasses are unmeasured.',
     dns: 'Host rules match requested names; CIDRs match IP literals without extra DNS lookups.',
   }
-  const snapshot = () => ({
-    ok: true,
-    proxy: { enabled: state.proxy.enabled, upstream: maskUrl(state.proxy.upstream),
-      url: `http://127.0.0.1:${proxyPort}`, port: proxyPort,
-      installed: state.proxy.enabled && policyModule !== undefined,
-      envOnly: state.proxy.enabled && policyModule === undefined },
-    exclude: state.exclude, dailyRetentionDays: state.dailyRetentionDays ?? 0, health: { ...health }, coverage,
-    token: apiToken, stats: recorder.snapshot({ history: 180, top: 400 }), serverTime: Date.now(),
-  })
-  const report = (args = {}) => queryTraffic(recorder.snapshot({ top: 400 }), args, coverage)
+  const snapshot = async () => {
+    const summary = await queries.call('summary')
+    const live = recorder.snapshot({ history: 180, top: 0 })
+    return {
+      ok: true,
+      proxy: { enabled: state.proxy.enabled, upstream: maskUrl(state.proxy.upstream),
+        url: `http://127.0.0.1:${proxyPort}`, port: proxyPort,
+        installed: state.proxy.enabled && policyModule !== undefined,
+        envOnly: state.proxy.enabled && policyModule === undefined },
+      exclude: state.exclude, persistence: ledger.status(), capture: captures.status(), meters: ledger.meters(), health: { ...health }, coverage,
+      token: apiToken, stats: { ...live, ...summary, connections: {live:live.connections.live,total:summary.connections} }, serverTime: Date.now(),
+    }
+  }
+  const report = async (args = {}) => {
+    const result = await queries.call('report', args)
+    result.coverage = { ...coverage, ...result.coverage }
+    return result
+  }
 
   const json = (res, status, body) => {
     const text = JSON.stringify(body)
@@ -390,7 +419,7 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
       return
     }
     try {
-      if (req.method === 'POST') {
+      if (req.method === 'POST' || req.method === 'DELETE') {
         // A cross-site HTML form can only produce a "simple" content type, and any other type from a
         // cross-site page needs a preflight this route never grants. The token then closes the rest.
         const type = String(req.headers['content-type'] ?? '').toLowerCase()
@@ -404,25 +433,48 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
         }
       }
       if (req.method === 'GET' && (action === 'state' || action === '')) {
-        json(res, 200, snapshot())
+        json(res, 200, await snapshot())
         return
       }
       if (req.method === 'GET' && ['report', 'hosts', 'history'].includes(action)) {
         const args: any = Object.fromEntries(new URL(req.url, 'http://x').searchParams)
         if (args.limit !== undefined) args.limit = Number(args.limit)
-        if (args.offset !== undefined) args.offset = Number(args.offset)
+        for (const key of ['offset','fromMs','toMs','durationMs','markId','timezoneOffset']) if (args[key] !== undefined) args[key] = Number(args[key])
         args.groupBy = action === 'report' ? args.groupBy : action === 'hosts' ? 'host' : 'history'
-        json(res, 200, report(args))
+        json(res, 200, await report(args))
         return
       }
+      if (req.method === 'GET' && action === 'exports') { json(res,200,{exports:captures.exports()}); return }
+      if (req.method === 'GET' && action === 'capture/status') { json(res,200,captures.status()); return }
+      if (req.method === 'GET' && /^exports\/[^/]+\/download$/.test(action)) {
+        const id=action.split('/')[1]; const file=captures.exportPath(id)
+        if(!captures.exports().some(e=>e.id===id))throw new Error('Unknown export')
+        res.writeHead(200,{'content-type':'text/csv; charset=utf-8','content-disposition':`attachment; filename="${id}.csv"`})
+        createReadStream(file).on('error',()=>res.destroy?.()).pipe(res); return
+      }
+      if (req.method === 'DELETE' && action.startsWith('exports/')) { captures.deleteExport(action.slice(8)); json(res,200,await snapshot()); return }
+      if (req.method === 'POST' && action.startsWith('capture/')) {
+        const body=await readBody(req)
+        if(!body||Array.isArray(body)||typeof body!=='object'||Object.keys(body).some(k=>!['id'].includes(k)))throw new Error('Invalid capture arguments')
+        if(['capture/start','capture/stop'].includes(action)&&Object.keys(body).length)throw new Error('Capture start/stop take no arguments')
+        if(action==='capture/start')captures.start()
+        else if(action==='capture/stop')await captures.stop()
+        else if(action==='capture/recover')await captures.recover(body.id)
+        else if(action==='capture/discard')captures.discard(body.id)
+        else throw new Error('Unknown capture action')
+        json(res,200,await snapshot()); return
+      }
+      if(req.method==='POST' && action==='export') {
+        const body=await readBody(req); const {kind,...args}=body
+        await captures.permanent(ledger,args,kind??'hosts'); json(res,200,await snapshot()); return
+      }
+      if (req.method === 'GET' && action === 'meters') { json(res,200,{meters:ledger.meters()}); return }
+      if (req.method === 'POST' && action === 'meters') { ledger.meter(await readBody(req)); json(res,200,await snapshot()); return }
+      if (req.method === 'DELETE' && /^meters\/\d+$/.test(action)) { ledger.deleteMeter(Number(action.split('/')[1])); json(res,200,await snapshot()); return }
       if (req.method === 'POST' && action === 'config') {
         const body = await readBody(req)
-        if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !['proxy', 'exclude', 'dailyRetentionDays'].includes(key))) throw new Error('invalid configuration fields')
-        const next = { proxy: { ...state.proxy }, exclude: [...state.exclude], dailyRetentionDays: state.dailyRetentionDays ?? 0 }
-        if (body.dailyRetentionDays !== undefined) {
-          if (!Number.isInteger(body.dailyRetentionDays) || body.dailyRetentionDays < 0) throw new Error('dailyRetentionDays must be a nonnegative integer')
-          next.dailyRetentionDays = body.dailyRetentionDays
-        }
+        if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !['proxy', 'exclude'].includes(key))) throw new Error('invalid configuration fields')
+        const next = { proxy: { ...state.proxy }, exclude: [...state.exclude] }
         if (body.proxy !== undefined) {
           if (!body.proxy || typeof body.proxy !== 'object' || Array.isArray(body.proxy)) throw new Error('proxy must be an object')
           if (Object.keys(body.proxy).some(key => !['enabled', 'upstream'].includes(key))) throw new Error('invalid proxy fields')
@@ -441,16 +493,16 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
           const changed = state.proxy.enabled !== next.proxy.enabled || state.proxy.upstream !== next.proxy.upstream || JSON.stringify(state.exclude) !== JSON.stringify(next.exclude)
           Object.assign(state, next)
           persist()
-          recorder.setDailyRetention(next.dailyRetentionDays)
           if (changed) await syncPolicy()
           await probe()
         })
         switching = run.catch(() => {})
         await run
-        json(res, 200, snapshot())
+        json(res, 200, await snapshot())
         return
       }
       if (req.method === 'POST' && action === 'reset') {
+        ledger.clear()
         recorder.reset()
         fallback.count = 0
         fallback.lastAt = 0
@@ -459,12 +511,12 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
         blocked.lastAt = 0
         blocked.lastHost = ''
         statistics.flush(true)
-        json(res, 200, snapshot())
+        json(res, 200, await snapshot())
         return
       }
       if (req.method === 'POST' && action === 'probe') {
         await probe()
-        json(res, 200, snapshot())
+        json(res, 200, await snapshot())
         return
       }
       json(res, 404, { ok: false, error: `unknown endpoint: ${req.method} ${pathname}` })
@@ -475,23 +527,26 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
   }
 
   ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/traffic-accounting/api', handler: handleApi }), 'traffic-accounting: api route')
-  const tools = ['traffic_status', 'traffic_report', 'traffic_hosts', 'traffic_history'].map(toolName => ({
+  const tools = ['traffic_status', 'traffic_report', 'traffic_hosts', 'traffic_history', 'traffic_meters'].map(toolName => ({
     name: toolName,
     description: 'Read persistent traffic measurements. Excluded and uncovered traffic is unmeasured. This tool never changes settings.',
-    parameters: { type: 'object', additionalProperties: false, properties: toolName === 'traffic_status' ? {} : {
-      range: { type: 'string', enum: ['session', 'today', '7d', '30d', 'all'] },
+    parameters: { type: 'object', additionalProperties: false, properties: ['traffic_status','traffic_meters'].includes(toolName) ? {} : {
+      range: { type: 'string', enum: ['today', 'yesterday', '1h', '6h', '24h', '7d', '30d', 'all'] },
+      fromMs: { type: 'integer' }, toMs: { type: 'integer' }, durationMs: { type: 'integer' }, markId: { type: 'integer' }, search: { type: 'string' }, offset: { type: 'integer' },
       groupBy: { type: 'string', enum: ['host', 'history'] },
       sortBy: { type: 'string', enum: ['totalBytes', 'uploadBytes', 'downloadBytes'] },
-      limit: { type: 'integer', minimum: 1, maximum: 400 }, host: { type: ['string', 'null'] },
-      resolution: { type: 'string', enum: ['second', 'minute', 'hour', 'day'] },
+      limit: { type: 'integer', minimum: 1, maximum: 1000 }, host: { type: ['string', 'null'] },
+      timeZone: { type: 'string' },
+      resolution: { type: 'string', enum: ['minute', 'hour', 'day'] },
     } },
     output: { schema: { type: 'object' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     async execute(args: any = {}) {
+      if (toolName === 'traffic_meters') { if(Object.keys(args).length)throw new Error('traffic_meters takes no arguments'); return {meters:ledger.meters()} }
       if (toolName === 'traffic_status') {
         if (Object.keys(args).length) throw new Error('traffic_status takes no arguments')
-        const view = snapshot()
+        const view = await snapshot()
         return { proxy: view.proxy, health: view.health, coverage, rate: view.stats.rate,
-          totals: view.stats.totals, startedAt: view.stats.startedAt }
+          totals: view.stats.totals, startedAt: view.stats.startedAt, persistence: view.persistence, capture: view.capture }
       }
       return report({ ...args, groupBy: toolName === 'traffic_hosts' ? 'host' : toolName === 'traffic_history' ? 'history' : args.groupBy })
     },
@@ -517,7 +572,7 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
   }
   } catch (error) {
     if (closePlugin) await closePlugin()
-    else releaseWriter()
+    else { try {await openedQueries?.close();openedCaptures?.close()}finally{try{openedLedger?.close()}finally{releaseWriter()}} }
     throw error
   }
 }

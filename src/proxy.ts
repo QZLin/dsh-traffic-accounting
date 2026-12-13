@@ -33,7 +33,7 @@ export interface ProxyOptions {
 /** How many one-second buckets the live chart keeps (three minutes of history). */
 export const BUCKET_LIMIT = 180
 
-/** How many distinct hosts the per-host table keeps before the least recently seen is dropped. */
+/** Bounded runtime diagnostics only; SQLite reports do not use this host cache. */
 export const HOST_LIMIT = 400
 
 /** Suffixes that name a host inside someone's own network, never a public one. */
@@ -180,7 +180,7 @@ export function parseAuthority(authority: string, fallbackPort = 443) {
  * @param now - clock, injectable for tests.
  * @returns the recorder.
  */
-export function createRecorder(now = () => Date.now(), dailyRetentionDays = 0) {
+export function createRecorder(now = () => Date.now(), observe?: (event: { time: number; host: string; route: string; up: number; down: number; req: number }) => void) {
   let startedAt = now()
   const sessionStartedAt = now()
   const sessionTotals = { up: 0, down: 0, req: 0 }
@@ -188,42 +188,8 @@ export function createRecorder(now = () => Date.now(), dailyRetentionDays = 0) {
   let historyStartedAt = now()
   const history = { minute: new Map<number, Bucket>(), hour: new Map<number, Bucket>(), day: new Map<number, Bucket>() }
   const historicalHosts = new Map<string, any>()
-  const widths = { minute: 60, hour: 3600, day: 86400 }
-  const limits = { minute: 10080, hour: 2160, day: dailyRetentionDays > 0 ? dailyRetentionDays : Infinity }
-  let lastPrunedMinute = -1
-  const pruneHistory = () => {
-    const minute = Math.floor(now() / 60000)
-    if (minute === lastPrunedMinute) return
-    lastPrunedMinute = minute
-    const second = Math.floor(now() / 1000)
-    for (const key of ['minute', 'hour', 'day']) {
-      const table = history[key]
-      const cutoff = Math.floor(second / widths[key]) * widths[key] - (limits[key] - 1) * widths[key]
-      for (const t of table.keys()) if (t < cutoff) table.delete(t)
-    }
-    for (const [key, row] of historicalHosts) if (row.t < second - 90 * 86400) historicalHosts.delete(key)
-    while (historicalHosts.size > 12000) historicalHosts.delete(historicalHosts.keys().next().value)
-  }
   const aggregate = (host, up, down, req) => {
     sessionTotals.up += up; sessionTotals.down += down; sessionTotals.req += req
-    const sessionRow = sessionHosts.get(host) ?? { host, up: 0, down: 0, req: 0, first: now(), last: now() }
-    sessionRow.up += up; sessionRow.down += down; sessionRow.req += req; sessionRow.last = now()
-    sessionHosts.set(host, sessionRow)
-    if (sessionHosts.size > HOST_LIMIT) sessionHosts.delete(sessionHosts.keys().next().value)
-    const second = Math.floor(now() / 1000)
-    for (const key of ['minute', 'hour', 'day']) {
-      const t = Math.floor(second / widths[key]) * widths[key]
-      const row = history[key].get(t) ?? { t, up: 0, down: 0, req: 0 }
-      row.up += up; row.down += down; row.req += req
-      history[key].set(t, row)
-    }
-    const t = Math.floor(second / 86400) * 86400
-    const key = `${t}:${host}`
-    const row = historicalHosts.get(key) ?? { t, host, up: 0, down: 0, req: 0, first: now(), last: now() }
-    row.up += up; row.down += down; row.req += req; row.last = now()
-    historicalHosts.set(key, row)
-    while (historicalHosts.size > 12000) historicalHosts.delete(historicalHosts.keys().next().value)
-    pruneHistory()
   }
   /** @type {{ t: number, up: number, down: number, req: number }[]} */
   const buckets: Bucket[] = []
@@ -302,15 +268,6 @@ export function createRecorder(now = () => Date.now(), dailyRetentionDays = 0) {
   return {
     /** Changes to durable counters; reading the report does not dirty the store. */
     get revision() { return revision },
-    setDailyRetention(days: number) {
-      if (!Number.isInteger(days) || days < 0) throw new Error('invalid daily retention')
-      if (dailyRetentionDays === days) return
-      dailyRetentionDays = days
-      limits.day = days > 0 ? days : Infinity
-      lastPrunedMinute = -1
-      pruneHistory()
-      revision += 1
-    },
     /** Restore a complete report, validating it before changing any in-memory counters. */
     restore(data: StoredStatistics) {
       const validGroups = groups => groups !== null && typeof groups === 'object' && !Array.isArray(groups)
@@ -335,8 +292,6 @@ export function createRecorder(now = () => Date.now(), dailyRetentionDays = 0) {
       }
       historicalHosts.clear()
       for (const row of data.history?.hosts ?? []) historicalHosts.set(`${row.t}:${row.host}`, { ...row })
-      lastPrunedMinute = -1
-      pruneHistory()
       startedAt = data.startedAt
       for (const key of ['up', 'down', 'req']) totals[key] = data.totals[key]
       connections = data.connections.total
@@ -363,6 +318,7 @@ export function createRecorder(now = () => Date.now(), dailyRetentionDays = 0) {
      * @param mode - mode in force when it was taken.
      */
     request(host, route, mode) {
+      observe?.({ time: now(), host: normalizeHost(host), route, up: 0, down: 0, req: 1 })
       revision += 1
       const bucket = currentBucket()
       aggregate(host, 0, 0, 1)
@@ -383,6 +339,7 @@ export function createRecorder(now = () => Date.now(), dailyRetentionDays = 0) {
      */
     traffic(host, route, mode, up = 0, down = 0) {
       if (up === 0 && down === 0) return
+      observe?.({ time: now(), host: normalizeHost(host), route, up, down, req: 0 })
       revision += 1
       const bucket = currentBucket()
       aggregate(host, up, down, 0)
@@ -417,7 +374,6 @@ export function createRecorder(now = () => Date.now(), dailyRetentionDays = 0) {
      */
     snapshot(options: { history?: number; top?: number } = {}) {
       currentBucket()
-      pruneHistory()
       const historyCount = Math.min(options.history ?? BUCKET_LIMIT, BUCKET_LIMIT)
       const top = Math.min(options.top ?? 24, HOST_LIMIT)
       const recent = buckets.slice(-historyCount)

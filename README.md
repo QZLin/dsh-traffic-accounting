@@ -33,7 +33,6 @@ exclude:
   - fc00::/7
   - fe80::/10
 enableTools: false # opt in to read-only agent tools; restart/reload after changing
-dailyRetentionDays: 0 # unlimited; positive integer sets retained UTC days
 ```
 
 The default is disabled. The Proxy section has an enable switch, upstream field, editable exclusion rules, Apply/Save, a test of the saved upstream, and health/error status. Supported upstreams are HTTP, HTTPS, SOCKS5, SOCKS5H and Trojan, including existing authentication and TLS options. Bare `host:port` means HTTP. Credentials are masked in every state/status response, and saving the unchanged masked value preserves the stored secret. Secrets remain in restricted local configuration storage.
@@ -56,23 +55,21 @@ Hostname rules match the requested hostname. CIDRs match **IP-literal destinatio
 
 ## Traffic analytics
 
-The Traffic section restores the full accounting dashboard: cumulative total/download/upload cards, live rate cards, active/cumulative connections, a recent 180-second throughput chart, persisted history charts, upload/download distribution and measured route breakdowns. Per-domain statistics default to **All time**, so existing cumulative domains remain visible after an upgrade even when legacy history is unavailable. The domain/IP table shows upload, download, total, share of selected-range accounted traffic, transactions/tunnels, the last measured route where available, and first/last seen times. Expand a domain for its transfer breakdown. Search, column sorting and bounded pagination work with session/today/7-day/30-day/all-time ranges; switching ranges selects an appropriate chart resolution. Domain matching remains exact requested hostname/IP, without combining apex domains and subdomains or doing reverse DNS. Reset requires explicit browser confirmation.
+Traffic is the default tab; proxy settings have a separate tab. A compact range toolbar, small metrics and a collapsible trend leave the searchable domain/IP table as the main content. The table uses server-side SQL sorting and pagination, shows download/upload/total, traffic share, transactions, all routes used, and first/last activity within the range. Expand a host for transfer distribution, route totals and its persisted trend. Exact destination identity is preserved: apex domains and subdomains remain separate, with no reverse DNS.
+
+Permanent accounting is always enabled for included traffic observed through the proxy. SQLite is the only source of permanent totals, hosts, routes and history. Report and status aggregation runs in a read-only worker with a consistent WAL snapshot, keeping slow queries off the proxy event loop. Each host/route/minute combination has one aggregate row. There is no request or packet log and no automatic expiration or host limit.
+
+Ranges include all time, today, yesterday, 1/6/24 hours, 7/30 days, custom start/end, since a timestamp, a recent duration, and since a saved meter. Start is inclusive; end is exclusive. Input boundaries are rounded down to UTC minute boundaries; an omitted end includes the current minute. Reports return effective `fromMs`/`toMs`. Browser inputs and displays use local time; browser calendar presets pass an IANA timezone, including daylight-saving transitions. API/tool calendar presets default to UTC. History supports minute/hour/day resolution and displays only persisted buckets; live throughput uses a separate recent second recorder.
+
+Saved meters are named, minute-aligned query anchors. Create at now or a historical time, select, rename or delete them. None of these actions resets traffic. A direct duration input queries recent minutes, hours or days without saving a mark.
+
+Temporary second-level capture is disabled by default. Start creates an independent session database and continues permanent recording normally. Stop flushes the session and streams per-second/host/route CSV plus a JSON session summary into `exports/`. This data is never merged into permanent history. The summary includes duration, upload/download/total, transactions and host count. Only a verified, synced export permits deletion of its session database and WAL/SHM files. Failed exports retain the database for retry. Interrupted sessions are detected at startup and require recovery/export or explicit discard; they never automatically resume. If the end time was interrupted, the summary uses the last observed bucket; missing session metadata uses file creation time for the start.
+
+Exports are listed with time bounds, size and status, and support download and explicit deletion. Permanent host-summary and minute-detail exports use the selected effective range and filters and run in a worker thread against a consistent read snapshot. CSV uses RFC 4180 quoting and protects spreadsheet formula cells. Files never expire. Clear requires browser confirmation and removes permanent buckets, event summaries and meters in one transaction; it preserves settings, exclusions, exports and independent captures.
 
 HTTP measurements count forwarded body bytes. CONNECT/Upgrade measurements count tunnel stream bytes, including encrypted protocol overhead, rather than every HTTP header or packet on the wire. Upload is destination-bound; download is DSH-bound. Interrupted/failed transfers retain observed bytes; failed connection attempts may count transactions/connections with zero bytes. A CONNECT tunnel is **one proxy transaction**, regardless of how many encrypted HTTP requests it carries. No TLS interception or knowledge of encrypted request boundaries is claimed.
 
 Only traffic observed through the included accounting path contributes to totals. Excluded traffic and traffic outside proxy coverage are **unmeasured**, with no invented estimates or excluded-byte totals. Hostnames come from requested destinations, not reverse DNS.
-
-History is aggregated directly from recorder events, without saving individual chunks:
-
-| Resolution | Retention |
-| --- | --- |
-| One second | 3 minutes |
-| One minute | 7 days |
-| One hour | 90 days |
-| UTC day | Unlimited by default; `dailyRetentionDays` can bound it |
-| Host/day aggregates | 90 days and at most 12,000 entries |
-
-Cumulative totals remain independent of bucket expiry. The existing cumulative host table is bounded to 400 hosts; evicted host detail does not reduce cumulative totals. First-seen timestamps are available for newly recorded hosts; legacy records may have only last-seen timestamps. Rates use recent completed second buckets. Charts show existing buckets and their actual time coordinates; no legacy history is reconstructed from cumulative totals. Calendar ranges include today and the preceding 6 or 29 UTC days. Session totals are measured since process startup. Partial boundary trend buckets are omitted. Queries return coverage metadata describing historical start time, bounds and unavailable detail. A range total can exceed retained host detail.
 
 ## API and read-only agent tools
 
@@ -81,14 +78,22 @@ All endpoints use `/traffic-accounting/api`:
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
 | GET | `/state` | Masked settings, health, coverage, cumulative statistics and mutation token |
-| POST | `/config` | `{ "proxy": { "enabled": true, "upstream": "..." }, "exclude": ["..."], "dailyRetentionDays": 0 }` |
+| POST | `/config` | `{ "proxy": { "enabled": true, "upstream": "..." }, "exclude": ["..."] }` |
 | POST | `/probe` | TCP test of saved upstream, excluded from traffic accounting |
 | GET | `/report` | Range totals, trends, host aggregation and coverage |
 | GET | `/hosts` | Search/filter/sort/paginate destination measurements |
 | GET | `/history` | Measured time buckets |
-| POST | `/reset` | Reset cumulative counters and all retained history, persist immediately |
+| GET / POST | `/meters` | List or create/rename meter anchors |
+| DELETE | `/meters/:id` | Delete an anchor without changing traffic |
+| GET | `/capture/status` | Active and interrupted capture status |
+| POST | `/capture/start`, `/capture/stop` | Explicit temporary capture controls |
+| POST | `/capture/recover`, `/capture/discard` | Recover/export or discard an interrupted session by id |
+| POST | `/export` | Export selected permanent range (`kind: hosts` or `minutes`) |
+| GET | `/exports`, `/exports/:id/download` | List or download exports |
+| DELETE | `/exports/:id` | Explicitly delete an export |
+| POST | `/reset` | Clear permanent ledger and meters in one transaction |
 
-Report query parameters: `range=session|today|7d|30d|all`, `groupBy=host|history`, `sortBy=totalBytes|uploadBytes|downloadBytes`, `limit=1..400`, `offset`, exact `host`, substring `search`, and `resolution=second|minute|hour|day`. JSON POSTs require `content-type: application/json` and the current `x-traffic-accounting-token`. Same-origin, trusted Host and browser fetch-site checks remain enforced with no permissive CORS. Tokens rotate on restart. `TRAFFIC_ACCOUNTING_TRUSTED_HOSTS` accepts additional comma-separated hosts; the historical `CLASH_VERGE_TRUSTED_HOSTS` remains a migration fallback, with the new variable taking precedence even when empty. The old API prefix and mode/node/subscription endpoints are removed.
+Report query parameters: `range=all|today|yesterday|1h|6h|24h|7d|30d`, `fromMs`, `toMs`, `durationMs`, `markId`, `timeZone`, `sortBy=totalBytes|uploadBytes|downloadBytes`, `limit=1..1000`, `offset`, exact `host`, substring `search`, and `resolution=minute|hour|day`. Conflicting range selectors and invalid arguments are rejected. SQL uses prepared parameters and whitelisted grouping/sort fields. JSON mutations (POST and DELETE) require `content-type: application/json` and the current `x-traffic-accounting-token`. Same-origin, trusted Host and browser fetch-site checks remain enforced with no permissive CORS. Tokens rotate on restart. `TRAFFIC_ACCOUNTING_TRUSTED_HOSTS` accepts additional comma-separated hosts; the historical `CLASH_VERGE_TRUSTED_HOSTS` remains a migration fallback, with the new variable taking precedence even when empty. The old API prefix and mode/node/subscription endpoints are removed.
 
 Read-only agent tools are **disabled by default**. Set `enableTools: true` in the DSH plugin configuration and reload/restart the plugin to register them. This startup option is separate from the proxy settings API; it does not enable the proxy. When disabled, the plugin does not request the tools service or register any agent tools.
 
@@ -97,7 +102,8 @@ Enabled tools use the existing `ctx.inject(['tools'])` registration convention, 
 - `traffic_status`: enabled state, masked upstream, health, rates, cumulative totals, start time and coverage.
 - `traffic_report`: structured range totals, trends, hosts and limitations.
 - `traffic_hosts`: structured sorted host results, with optional exact-host filtering.
-- `traffic_history`: measured time buckets with selectable resolution.
+- `traffic_history`: measured permanent minute/hour/day buckets with optional exact-host filtering.
+- `traffic_meters`: saved meter names and timestamps.
 
 For example:
 
@@ -105,15 +111,28 @@ For example:
 { "range": "7d", "sortBy": "totalBytes", "limit": 20, "host": null }
 ```
 
-All four tools are read-only. They cannot enable/disable the proxy, change upstreams/exclusions or reset statistics. The old `egress_mode` tool, four-mode model, subscriptions, parsers, node selection and latency ranking are removed.
+All five tools are read-only. They query SQLite and cannot change settings, meters, captures, exports or statistics. `traffic_status` includes database health and temporary capture status, explicitly separate from permanent totals. The old `egress_mode` tool, four-mode model, subscriptions, parsers, node selection and latency ranking are removed.
 
 ## Storage, migration and security
 
-Configuration is stored in `~/.dsh/storages/traffic-accounting/state.json`; statistics, including compact history, are in `stats.json`. Existing version-1 statistics are restored without resetting or adding overlapping cumulative totals. History begins at upgrade time; legacy totals do not have fabricated historical buckets. Legacy `~/.dsh/storages/clash-verge/` snapshots migrate independently when valid new counterparts are absent/invalid; sources are retained. Legacy `external`/`global` configuration migrates to enabled with its explicit upstream, while `off`/`direct` migrates to disabled. Missing explicit upstream disables the migrated proxy until the user configures one. Old nodes/subscription selections are not migrated.
+Storage is under `~/.dsh/storages/traffic-accounting/`:
 
-Snapshots are replaced atomically with restricted temporary files, file fsync and POSIX directory fsync. Statistics flush every five seconds when changed, on normal exit/unload, and immediately on reset. Failed writes retain pending changes for retry. A crash can lose unflushed changes. POSIX files/directories use modes 0600/0700; Windows durability and permission guarantees depend on its filesystem.
+```text
+state.json        proxy settings and exclusions
+traffic.sqlite    permanent minute ledger, events and meters
+sessions/         independent temporary second capture databases
+exports/          CSV files and summary metadata, retained until explicit deletion
+```
 
-One atomic `writer.lock/` directory prevents concurrent writers, including configuration writes. After a crash, verify all writers have stopped before manually removing that directory; automatic stale-lock reclamation is deliberately avoided. Stop the legacy plugin before upgrading, since it does not honor the lock. Never sum overlapping snapshot copies.
+The normalized permanent schema has `traffic_hosts`, `traffic_minute_buckets` (keyed by minute/host/route), `traffic_meta`, `traffic_event_minutes`, and `meter_marks`. Host/time and route/time indexes support reports. Session databases use `traffic_second_buckets`. Schema version uses `PRAGMA user_version`; unsupported versions fail clearly. Startup uses `quick_check`, foreign keys, WAL, `synchronous=FULL` and a one-second busy timeout. No native dependency is required: storage uses Node's built-in `node:sqlite` APIs available in Node 22.15.
+
+Traffic deltas are flushed approximately every second, in transactions of at most 2,000 rows with event-loop yields between batches. Failed batches remain pending for retry; the panel exposes database/WAL size, pending rows, last successful flush and errors. Previously committed records survive crashes; a crash can lose the current uncommitted batch (normally up to one second, longer during storage failure). Normal unload closes proxy connections, flushes and checkpoints/ closes databases. If storage cannot accept the final batch, teardown reports an error; memory-only pending deltas cannot survive process termination. Restore disk space/permissions promptly.
+
+No `stats.json` history is imported, reconstructed, written or deleted. A fresh SQLite ledger starts on upgrade. Ordinary legacy proxy configuration may still migrate into `state.json`; historical JSON files remain untouched. Configuration and export metadata use restricted atomic writes. POSIX files/directories use 0600/0700 permissions.
+
+One atomic `writer.lock/` directory prevents multiple DSH accounting writers. After a crash, verify every writer has stopped before explicitly removing that directory; automatic stale-lock reclamation is avoided. Stop the legacy plugin before upgrading.
+
+For a simple consistent backup, stop the plugin normally and copy `traffic.sqlite`, `state.json`, `sessions/` and `exports/`. For live backups use SQLite's backup facility; copying only the main database while WAL is active can omit committed rows. Monitor database plus WAL size and free disk space. There is no automatic vacuum or retention. Explicit clear removes logical records; SQLite may retain reusable pages, so file size need not immediately shrink. Export or back up before clearing. Exports and capture databases have independent deletion controls.
 
 The local proxy listens only on `127.0.0.1` at an ephemeral port. It is a DSH process setting, not an operating-system proxy change or general proxy client. Local processes can reach it, so it is not an isolation boundary against other local users. No runtime dependency on `dsh-llm-mask` is introduced. The upstream MIT attribution and [LICENSE](LICENSE) are retained.
 
@@ -123,7 +142,8 @@ The local proxy listens only on `127.0.0.1` at an ephemeral port. It is a DSH pr
 pnpm install
 pnpm typecheck
 pnpm test
+pnpm bench
 pnpm build
 ```
 
-`pnpm dev` watches the existing TypeScript host/browser builds. Tests retain transport, authentication, interrupted-transfer, CONNECT, storage, migration, writer-lock and browser contract coverage and add boolean settings, exclusion routing/zero recorder invocation, Node Fetch/curl, active-transfer changes, compact history and read-only tool coverage. Generated `lib/` is rebuilt and gitignored.
+`pnpm dev` watches the existing TypeScript host/browser builds. Tests retain transport, authentication, interrupted-transfer, CONNECT, configuration migration, writer-lock and browser contract coverage and add SQLite persistence/retry, SQL queries, meters, capture recovery, streaming CSV and read-only tool coverage. Generated `lib/` is rebuilt and gitignored.
