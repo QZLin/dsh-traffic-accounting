@@ -8,8 +8,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { createProxyServer, createRecorder, isLoopbackHost, isPrivateHost, normalizeHost, parseAuthority } from './proxy.js'
-import { fetchSubscription, parseSubscription, type SubscriptionNode, type SkippedNode } from './subscription.js'
+import { createProxyServer, createRecorder, isLoopbackHost, normalizeHost, parseAuthority } from './proxy.js'
+import { DEFAULT_EXCLUSIONS, normalizeRules, isExcluded } from './exclusions.js'
+import { queryTraffic } from './reports.js'
 import { createStatisticsStore, validateStatistics } from './statistics.js'
 import { acquireWriterLock, atomicWrite, migrateStorage, validateState } from './storage.js'
 import { parseUpstream } from './upstream.js'
@@ -29,128 +30,21 @@ export const inject = ['webServer']
 
 function maskUrl(value: string) {
   try {
-    const url = new URL(value)
+    const url = new URL(value.includes('://') ? value : 'http://' + value)
     if (url.username) url.username = '***'
     if (url.password) url.password = '***'
     return url.href
   } catch { return '' }
 }
 
-/** The presets, in the order the panel lists them. */
-export const MODES = [
-  {
-    id: 'off',
-    title: '不接管',
-    subtitle: 'Off',
-    summary: '按启动环境原样出网，本插件不安装代理策略，也不统计流量。',
-  },
-  {
-    id: 'direct',
-    title: '直连',
-    subtitle: 'Direct',
-    summary: '全部直连；流量仍然经过本地统计代理，因此照常计数。',
-  },
-  {
-    id: 'external',
-    title: '外网',
-    subtitle: 'Rule',
-    summary: '公网请求走上游代理，内网与回环直连 —— 按目标分流。',
-  },
-  {
-    id: 'global',
-    title: '全局',
-    subtitle: 'Global',
-    summary: '除回环外的全部请求走上游代理 —— 网攻时让内网目标也从代理侧出去。',
-  },
-]
-
-const MODE_IDS = new Set(MODES.map(mode => mode.id))
-
-/** Defaults for a profile that has never opened the panel. */
 export interface PluginConfig {
-  mode: string
-  upstream: string
-  bypass: string[]
-  intranetSuffixes: string[]
-  globalFailClosed: boolean
-  nodes: SubscriptionNode[]
-  selected: string
-  subscription: { url: string; updatedAt: number; count: number; skipped: SkippedNode[] }
+  proxy: { enabled: boolean; upstream: string }
+  exclude: string[]
+  dailyRetentionDays?: number
 }
-
 const DEFAULTS: PluginConfig = {
-  mode: 'off',
-  /** Empty means "detect from Clash Verge's own configuration". */
-  upstream: '',
-  /** Hosts or suffixes that always stay direct, whatever the mode (statistics still count them). */
-  bypass: [],
-  /** Extra intranet suffixes for the `external` preset, on top of the built-in list. */
-  intranetSuffixes: [],
-  /**
-   * Whether `global` refuses a request instead of degrading to a direct connection when the upstream
-   * is unreachable. On by default: a silently direct request defeats the point of that preset.
-   */
-  globalFailClosed: true,
-  /** Hops pulled from a subscription URL; the panel lists them and one of them may be selected. */
-  nodes: [],
-  /** '' means "use the configured upstream", 'auto' picks the fastest node, anything else is a node id. */
-  selected: '',
-  /** Where the nodes came from, so the panel can say when they were last refreshed. */
-  subscription: { url: '', updatedAt: 0, count: 0, skipped: [] },
-}
-
-/** Where Clash Verge keeps its configuration and where its mixed port is recorded. */
-const VERGE_DIRS = [
-  path.join(process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming'), 'io.github.clash-verge-rev.clash-verge-rev'),
-  path.join(os.homedir(), '.config', 'io.github.clash-verge-rev.clash-verge-rev'),
-]
-
-/** Clash's default mixed port, used when no configuration can be read. */
-const DEFAULT_MIXED_PORT = 7897
-
-/**
- * Read a `key: value` scalar out of a YAML file without pulling in a parser.
- * @param file - absolute path of the YAML file.
- * @param key - the top-level key to find.
- * @returns the trimmed scalar, or undefined when the file or key is absent.
- */
-function readYamlScalar(file, key) {
-  if (!existsSync(file)) return undefined
-  try {
-    const text = readFileSync(file, 'utf8')
-    const match = new RegExp(`^${key}:\\s*(.+)$`, 'm').exec(text)
-    if (match === null) return undefined
-    return match[1].trim().replace(/^['"]|['"]$/g, '')
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * Find out what Clash Verge on this machine would use as its mixed port.
- *
- * The running GUI writes `verge_mixed_port` in `verge.yaml`; the generated core config carries
- * `mixed-port`. When neither is readable the Clash default is the best guess there is.
- * @returns the detected port, the file it came from, and whether the configuration exists at all.
- */
-function detectClash() {
-  for (const dir of VERGE_DIRS) {
-    const verge = path.join(dir, 'verge.yaml')
-    const generated = path.join(dir, 'clash-verge.yaml')
-    if (!existsSync(verge) && !existsSync(generated)) continue
-    const configured = readYamlScalar(verge, 'verge_mixed_port')
-    const generatedPort = readYamlScalar(generated, 'mixed-port')
-    const port = Number(configured ?? generatedPort ?? DEFAULT_MIXED_PORT)
-    const mode = readYamlScalar(generated, 'mode')
-    return {
-      configDir: dir,
-      mixedPort: Number.isFinite(port) && port > 0 ? port : DEFAULT_MIXED_PORT,
-      source: configured !== undefined ? 'verge.yaml' : generatedPort !== undefined ? 'clash-verge.yaml' : 'default',
-      profileMode: mode ?? '',
-      tun: readYamlScalar(generated, 'tun') !== undefined,
-    }
-  }
-  return { configDir: '', mixedPort: DEFAULT_MIXED_PORT, source: 'default', profileMode: '', tun: false }
+  proxy: { enabled: false, upstream: '' },
+  exclude: DEFAULT_EXCLUSIONS,
 }
 
 /**
@@ -195,24 +89,6 @@ export function formatBytes(bytes: number) {
     unit += 1
   }
   return `${size.toFixed(size >= 100 ? 0 : size >= 10 ? 1 : 2)} ${units[unit]}`
-}
-
-/**
- * Whether a host is named by one bypass entry.
- * @param host - the target host.
- * @param entry - an exact host, a bare suffix, or a `.suffix` / `*.suffix` pattern.
- * @returns true when the entry claims the host.
- */
-function matchesBypass(host, entry) {
-  const raw = String(entry ?? '').trim().toLowerCase()
-  if (raw === '') return false
-  const wildcard = raw.replace(/^\*\./, '.').replace(/^\*/, '')
-  const bare = normalizeHost(wildcard)
-  if (bare === '') return false
-  if (wildcard.startsWith('.') || raw.startsWith('*')) {
-    return host === bare || host.endsWith(`.${bare}`)
-  }
-  return host === bare || host.endsWith(`.${bare}`)
 }
 
 /**
@@ -289,45 +165,23 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
     } catch (error) {
       warn('Ignoring unreadable state file; check JSON schema and storage permissions.')
     }
-    const merged = { ...DEFAULTS, ...config, ...stored }
-    if (!MODE_IDS.has(merged.mode)) merged.mode = 'off'
-    merged.bypass = Array.isArray(merged.bypass) ? merged.bypass.filter(entry => typeof entry === 'string' && entry.trim() !== '') : []
-    merged.intranetSuffixes = Array.isArray(merged.intranetSuffixes) ? merged.intranetSuffixes.filter(entry => typeof entry === 'string' && entry.trim() !== '') : []
-    merged.globalFailClosed = merged.globalFailClosed !== false
-    merged.nodes = Array.isArray(merged.nodes)
-      ? merged.nodes.filter(node => node !== null && typeof node === 'object' && typeof node.id === 'string' && typeof node.url === 'string')
-      : []
-    merged.selected = typeof merged.selected === 'string' ? merged.selected : ''
-    const subscription: Partial<typeof DEFAULTS.subscription> = merged.subscription !== null && typeof merged.subscription === 'object' ? merged.subscription : {}
-    merged.subscription = {
-      url: typeof subscription.url === 'string' ? subscription.url : '',
-      updatedAt: Number(subscription.updatedAt) || 0,
-      count: Number(subscription.count) || 0,
-      skipped: Array.isArray(subscription.skipped) ? subscription.skipped.slice(0, 50) : [],
+    const merged: any = { ...DEFAULTS, ...config, ...stored }
+    // Legacy direct accounting had no upstream; migrate it to disabled, retaining statistics.
+    const legacy: any = stored
+    merged.proxy = { ...DEFAULTS.proxy, ...config.proxy, ...(legacy.proxy ?? {}) }
+    if (!legacy.proxy && legacy.mode) {
+      merged.proxy = { enabled: ['external', 'global'].includes(legacy.mode), upstream: legacy.upstream ?? '' }
     }
-    return merged
+    validateState(merged)
+    merged.exclude = normalizeRules(merged.exclude)
+    if (merged.proxy.upstream && !parseUpstream(merged.proxy.upstream)) throw new Error('invalid upstream')
+    if (merged.proxy.enabled && !merged.proxy.upstream) merged.proxy.enabled = false
+    return { proxy: merged.proxy, exclude: merged.exclude, dailyRetentionDays: merged.dailyRetentionDays ?? 0 } as PluginConfig
   }
-
   const state = loadState()
-  const persist = () => {
-    try {
-      atomicWrite(stateFile, `${JSON.stringify({
-        mode: state.mode,
-        upstream: state.upstream,
-        bypass: state.bypass,
-        intranetSuffixes: state.intranetSuffixes,
-        globalFailClosed: state.globalFailClosed,
-        nodes: state.nodes,
-        selected: state.selected,
-        subscription: state.subscription,
-      }, null, 2)}\n`)
-    } catch (error) {
-      warn(`cannot persist state: ${error.message}`)
-    }
-  }
-
-  const clash = detectClash()
-  const recorder = createRecorder()
+  const persist = () => atomicWrite(stateFile, JSON.stringify(state, null, 2) + '\n')
+  persist()
+  const recorder = createRecorder(undefined, state.dailyRetentionDays ?? 0)
   const health = { ok: false, checkedAt: 0, latencyMs: 0, error: 'not probed yet' }
   const fallback = { count: 0, lastAt: 0, lastHost: '' }
   const blocked = { count: 0, lastAt: 0, lastHost: '' }
@@ -353,85 +207,19 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
   let proxyPort = 0
   let disposedPolicy = undefined
   let policyModule = undefined
-  let policyFallbackEnv = undefined
 
-  /** Liveness of every subscribed node, keyed by node id. Not persisted: a latency is a moment. */
-  const nodeStatus = new Map()
-
-  /**
-   * The node the current selection points at.
-   * @returns the node, or undefined when the selection is manual, 'auto' without a live node, or empty.
-   */
-  const pickNode = () => {
-    const nodes = state.nodes
-    if (nodes.length === 0) return undefined
-    if (state.selected !== 'auto') return nodes.find(node => node.id === state.selected)
-    // 'auto' means the fastest hop that answered its last probe. A node that has never been probed is
-    // not a candidate: guessing would send the first request of a session into a black hole.
-    let best
-    for (const node of nodes) {
-      const status = nodeStatus.get(node.id)
-      if (status?.ok !== true) continue
-      if (best === undefined || status.latencyMs < best.latencyMs) best = { node, latencyMs: status.latencyMs }
-    }
-    return best?.node
-  }
-
-  /**
-   * Where the upstream currently in force comes from.
-   * @returns `'node'`, `'configured'` or `'detected'`.
-   */
-  const upstreamSource = () => {
-    if (pickNode() !== undefined) return 'node'
-    return String(state.upstream ?? '').trim() !== '' ? 'configured' : 'detected'
-  }
-
-  /** The upstream this profile uses — the selected node, the configured value, or Clash Verge's own port. */
-  const currentUpstream = () => {
-    const node = pickNode()
-    if (node !== undefined) return parseUpstream(node.url)
-    const configured = String(state.upstream ?? '').trim() !== '' ? String(state.upstream).trim() : `http://127.0.0.1:${clash.mixedPort}`
-    return parseUpstream(configured)
-  }
-
-  /**
-   * Decide how one connection leaves this process.
-   * @param host - target host.
-   * @returns the route actually taken, never a route that will fail.
-   */
-  const routeFor = (host) => {
-    const mode = state.mode
-    if (mode === 'off' || mode === 'direct') return 'direct'
-    if (isLoopbackHost(host)) return 'direct'
-    if (state.bypass.some(entry => matchesBypass(host, entry))) return 'direct'
-    const wantsUpstream = mode === 'global'
-      ? true
-      : !isPrivateHost(host, state.intranetSuffixes)
-    if (!wantsUpstream) return 'direct'
-    if (health.ok) return 'upstream'
-    if (mode === 'global' && state.globalFailClosed) {
-      // Fail closed. `external` may degrade (the alternative is having no network at all), but a
-      // request that quietly went direct under `global` is exactly the leak that preset exists to
-      // prevent — so it is refused, and the report says `blocked` rather than `direct`.
-      blocked.count += 1
-      blocked.lastAt = Date.now()
-      blocked.lastHost = host
-      return 'blocked'
-    }
-    // The safety valve: a dead upstream must not take the session's network down with it. The
-    // request goes direct, the report says direct, and the panel says the route was degraded.
-    fallback.count += 1
-    fallback.lastAt = Date.now()
-    fallback.lastHost = host
-    return 'direct'
+  const currentUpstream = () => parseUpstream(state.proxy.upstream)
+  const routeFor = (host: string) => {
+    if (!state.proxy.enabled || isExcluded(host, state.exclude)) return 'bypass'
+    return 'upstream'
   }
 
   let timer: ReturnType<typeof setInterval> | undefined
   const server = createProxyServer({
     recorder,
     route: routeFor,
-    mode: () => state.mode,
-    upstream: () => (health.ok ? currentUpstream() : undefined),
+    mode: () => 'enabled',
+    upstream: currentUpstream,
     onUpstreamFailure: (reason) => {
       health.ok = false
       health.error = reason
@@ -452,7 +240,6 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
     } catch (error) {
       warn(`disposing the proxy policy failed: ${error.message}`)
     }
-    policyFallbackEnv?.()
     try {
       await stopped
       statistics.close()
@@ -488,188 +275,54 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
     return health
   }
 
-  /**
-   * Probe every subscribed node, four at a time.
-   *
-   * Probing is a TCP connect to the hop itself: it says whether the hop is there, not whether its
-   * authentication works. A wrong trojan password still looks alive here — the tunnel opens and dies
-   * on the first real byte.
-   * @returns nothing; the results land in {@link nodeStatus}.
-   */
-  const probeAll = async () => {
-    const nodes = state.nodes
-    const found = new Map()
-    let cursor = 0
-    const worker = async () => {
-      while (cursor < nodes.length) {
-        const node = nodes[cursor]
-        cursor += 1
-        const descriptor = parseUpstream(node.url)
-        if (descriptor === undefined) {
-          found.set(node.id, { ok: false, latencyMs: 0, checkedAt: Date.now(), error: 'unreadable hop' })
-          continue
-        }
-        const outcome = await probeTcp(descriptor.host, descriptor.port, 2000)
-        found.set(node.id, {
-          ok: outcome.ok,
-          latencyMs: outcome.ms,
-          checkedAt: Date.now(),
-          error: outcome.ok ? '' : String(outcome.error ?? 'unreachable'),
-        })
-      }
-    }
-    const width = Math.min(4, Math.max(1, nodes.length))
-    await Promise.all(Array.from({ length: width }, worker))
-    for (const [id, status] of found) nodeStatus.set(id, status)
-    // A node that left the subscription must not keep a stale latency around.
-    const alive = new Set(nodes.map(node => node.id))
-    for (const id of [...nodeStatus.keys()]) if (!alive.has(id)) nodeStatus.delete(id)
-  }
-
-  policyModule = await importFromProfile(baseDir, '@deepseek-ai/dsh-http-proxy')
-  if (policyModule === undefined) {
-    warn('@deepseek-ai/dsh-http-proxy is not resolvable from this profile: only spawned children will follow the mode')
-  }
-
-  /** The environment a policy install reads: everything proxied, loopback left to the package. */
-  const policyEnv = (proxyUrl) => ({
-    get: (variable) => {
-      const key = String(variable).toLowerCase()
-      if (key === 'http_proxy' || key === 'https_proxy') return { value: proxyUrl }
-      if (key === 'no_proxy') return { value: '' }
-      return undefined
-    },
-  })
-
-  /**
-   * Install this profile's mode as the process's transport policy.
-   *
-   * `off` disposes back to whatever the launcher installed, which is the only way to make "do not
-   * take over" true rather than a label.
-   */
+  // The stock environment policy unconditionally excludes loopback. A single local-proxy
+  // dispatcher allows editable exclusions without layering a second dispatcher installation.
+  policyModule = await importFromProfile(baseDir, 'undici') ?? await import('undici')
+  if (!policyModule) throw new Error('Undici is required for proxy coverage')
   const syncPolicy = async () => {
-    if (disposedPolicy !== undefined) {
+    // Restoration happens synchronously inside the disposer; draining never blocks a setting change.
+    if (disposedPolicy) {
       const dispose = disposedPolicy
       disposedPolicy = undefined
-      // A graceful drain waits for idle keep-alive sockets, and an idle socket must never hold a
-      // preset switch open: drop this proxy's idle connections, then bound the wait.
-      server.closeIdleConnections?.()
-      await Promise.race([
-        dispose().catch((error) => warn(`disposing the previous policy failed: ${error.message}`)),
-        new Promise((resolve) => setTimeout(resolve, 2_000)),
-      ])
+      void dispose().catch(error => warn(`dispatcher drain failed: ${error.message}`))
     }
-    if (policyFallbackEnv !== undefined) {
-      policyFallbackEnv()
-      policyFallbackEnv = undefined
-    }
-    if (state.mode === 'off') return
+    if (!state.proxy.enabled) return
     const proxyUrl = `http://127.0.0.1:${proxyPort}`
-    if (policyModule?.installProxyFromEnvironment !== undefined) {
-      disposedPolicy = await policyModule.installProxyFromEnvironment(policyEnv(proxyUrl), warn)
-      return
-    }
-    // Without the policy package the in-process `fetch` cannot be routed, but children can: publish
-    // the variables for them and put the environment back on `off`.
-    const names = ['http_proxy', 'HTTP_PROXY', 'https_proxy', 'HTTPS_PROXY', 'no_proxy', 'NO_PROXY']
+    const previousDispatcher = policyModule.getGlobalDispatcher()
+    const agent = new policyModule.ProxyAgent(proxyUrl)
+    const names = ['http_proxy', 'HTTP_PROXY', 'https_proxy', 'HTTPS_PROXY', 'all_proxy', 'ALL_PROXY', 'no_proxy', 'NO_PROXY', 'NODE_USE_ENV_PROXY']
     const previous = Object.fromEntries(names.map(name => [name, process.env[name]]))
-    process.env.http_proxy = proxyUrl
-    process.env.HTTP_PROXY = proxyUrl
-    process.env.https_proxy = proxyUrl
-    process.env.HTTPS_PROXY = proxyUrl
-    process.env.no_proxy = ''
-    process.env.NO_PROXY = ''
-    policyFallbackEnv = () => {
+    // An empty NO_PROXY is intentional: exact/suffix/CIDR semantics differ among clients.
+    // Every destination reaches the independent local exclusion boundary, including loopback.
+    for (const name of names) process.env[name] = name.toLowerCase() === 'no_proxy' ? '' : name === 'NODE_USE_ENV_PROXY' ? '1' : proxyUrl
+    policyModule.setGlobalDispatcher(agent)
+    disposedPolicy = async () => {
+      policyModule.setGlobalDispatcher(previousDispatcher)
       for (const [name, value] of Object.entries(previous)) {
         if (value === undefined) Reflect.deleteProperty(process.env, name)
         else process.env[name] = value
       }
+      await agent.close()
     }
   }
 
   let switching = Promise.resolve()
-
-  /**
-   * Switch preset, then publish the change and its consequences.
-   * @param next - one of {@link MODES}' ids.
-   */
-  const setMode = (next) => {
-    if (!MODE_IDS.has(next)) throw new Error(`unknown egress mode: ${next}`)
-    const run = switching.then(async () => {
-      state.mode = next
-      persist()
-      await syncPolicy()
-      if (next !== 'off' && next !== 'direct') await probe()
-    })
-    // Keep the chain alive across a failed switch. Awaiting `switching` directly would leave it
-    // rejected forever, and every later `.then` would be skipped — one bad switch would freeze the
-    // preset for the life of the process.
-    switching = run.catch(() => {})
-    return run
+  const coverage = {
+    accounted: 'Included traffic observed by the local proxy only; CONNECT counts as one transaction.',
+    excluded: 'Direct traffic is unmeasured and absent from all counters.',
+    outside: 'Clients ignoring proxy settings and dispatcher bypasses are unmeasured.',
+    dns: 'Host rules match requested names; CIDRs match IP literals without extra DNS lookups.',
   }
-
-  const snapshot = () => {
-    const upstream = currentUpstream()
-    return {
-      ok: true,
-      mode: state.mode,
-      modes: MODES,
-      upstream: {
-        url: upstream?.url ?? '',
-        protocol: upstream?.protocol ?? '',
-        tunnel: upstream?.tunnel ?? '',
-        configured: parseUpstream(state.upstream)?.url ?? '',
-        detectedPort: clash.mixedPort,
-        detectedSource: clash.source,
-        source: upstreamSource(),
-        reachable: health.ok,
-        latencyMs: health.latencyMs,
-        checkedAt: health.checkedAt,
-        error: health.error,
-      },
-      clash: {
-        configDir: clash.configDir,
-        profileMode: clash.profileMode,
-      },
-      proxy: {
-        url: `http://127.0.0.1:${proxyPort}`,
-        port: proxyPort,
-        // What this profile is *able* to do, not what it currently does.
-        policy: policyModule === undefined ? (policyFallbackEnv !== undefined ? 'environment-only' : 'unavailable') : 'installed',
-        // "Taken over" must mean the process's own `fetch` is routed as well, not just children.
-        installed: state.mode !== 'off' && policyModule !== undefined,
-        envOnly: state.mode !== 'off' && policyModule === undefined,
-      },
-      nodes: state.nodes.map((node) => {
-        const descriptor = parseUpstream(node.url)
-        const status = nodeStatus.get(node.id)
-        return {
-          id: node.id,
-          name: node.name,
-          type: node.type,
-          // The panel never needs the secret back, and echoing it would put it in every response.
-          url: descriptor?.url ?? '',
-          host: descriptor?.host ?? '',
-          port: descriptor?.port ?? 0,
-          ok: status?.ok === true,
-          latencyMs: status?.latencyMs ?? 0,
-          checkedAt: status?.checkedAt ?? 0,
-          error: status?.error ?? 'not probed yet',
-          selected: node.id === state.selected,
-        }
-      }),
-      selected: state.selected,
-      subscription: { ...state.subscription, url: maskUrl(state.subscription.url) },
-      bypass: state.bypass,
-      intranetSuffixes: state.intranetSuffixes,
-      globalFailClosed: state.globalFailClosed,
-      fallback,
-      blocked,
-      token: apiToken,
-      stats: recorder.snapshot({ history: 180, top: 20 }),
-      serverTime: Date.now(),
-    }
-  }
+  const snapshot = () => ({
+    ok: true,
+    proxy: { enabled: state.proxy.enabled, upstream: maskUrl(state.proxy.upstream),
+      url: `http://127.0.0.1:${proxyPort}`, port: proxyPort,
+      installed: state.proxy.enabled && policyModule !== undefined,
+      envOnly: state.proxy.enabled && policyModule === undefined },
+    exclude: state.exclude, dailyRetentionDays: state.dailyRetentionDays ?? 0, health: { ...health }, coverage,
+    token: apiToken, stats: recorder.snapshot({ history: 180, top: 400 }), serverTime: Date.now(),
+  })
+  const report = (args = {}) => queryTraffic(recorder.snapshot({ top: 400 }), args, coverage)
 
   const json = (res, status, body) => {
     const text = JSON.stringify(body)
@@ -721,13 +374,13 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
   }
 
   /**
-   * The panel's API: one prefix, four verbs, no session state.
+   * The panel's authenticated settings and accounting API.
    * @param req - the incoming request.
    * @param res - the response to fill.
    */
   const handleApi = async (req, res) => {
     const pathname = new URL(req.url ?? '/', 'http://x').pathname
-    const action = pathname.slice((pathname.startsWith('/clash-verge/api') ? '/clash-verge/api' : '/traffic-accounting/api').length).replace(/^\/+/, '').replace(/\/+$/, '')
+    const action = pathname.slice('/traffic-accounting/api'.length).replace(/^\/+/, '').replace(/\/+$/, '')
     if (!isTrustedRequest(req)) {
       json(res, 403, { ok: false, error: 'this API only answers same-origin requests from this machine' })
       return
@@ -741,7 +394,7 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
           json(res, 415, { ok: false, error: 'content-type must be application/json' })
           return
         }
-        if (String(req.headers['x-traffic-accounting-token'] ?? req.headers['x-clash-verge-token'] ?? '') !== apiToken) {
+        if (String(req.headers['x-traffic-accounting-token'] ?? '') !== apiToken) {
           json(res, 403, { ok: false, error: 'missing or stale panel token; reload the panel' })
           return
         }
@@ -750,123 +403,46 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
         json(res, 200, snapshot())
         return
       }
-      if (req.method === 'POST' && action === 'mode') {
-        const body = await readBody(req)
-        if (typeof body.mode !== 'string') {
-          json(res, 400, { ok: false, error: 'mode is required' })
-          return
-        }
-        if (!MODE_IDS.has(body.mode)) {
-          json(res, 400, { ok: false, error: `mode must be one of ${[...MODE_IDS].join(', ')}` })
-          return
-        }
-        await setMode(body.mode)
-        json(res, 200, snapshot())
+      if (req.method === 'GET' && ['report', 'hosts', 'history'].includes(action)) {
+        const args: any = Object.fromEntries(new URL(req.url, 'http://x').searchParams)
+        if (args.limit !== undefined) args.limit = Number(args.limit)
+        if (args.offset !== undefined) args.offset = Number(args.offset)
+        args.groupBy = action === 'report' ? args.groupBy : action === 'hosts' ? 'host' : 'history'
+        json(res, 200, report(args))
         return
       }
       if (req.method === 'POST' && action === 'config') {
         const body = await readBody(req)
-        // Validate before assigning: a rejected value must leave the working configuration intact.
-        if (body.upstream !== undefined && String(body.upstream).trim() !== '' && parseUpstream(body.upstream) === undefined) {
-          json(res, 400, {
-            ok: false,
-            error: 'upstream must be host:port, http://host:port, https://host:port, socks5://host:port, socks5h://host:port or trojan://password@host:port',
-          })
-          return
+        if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !['proxy', 'exclude', 'dailyRetentionDays'].includes(key))) throw new Error('invalid configuration fields')
+        const next = { proxy: { ...state.proxy }, exclude: [...state.exclude], dailyRetentionDays: state.dailyRetentionDays ?? 0 }
+        if (body.dailyRetentionDays !== undefined) {
+          if (!Number.isInteger(body.dailyRetentionDays) || body.dailyRetentionDays < 0) throw new Error('dailyRetentionDays must be a nonnegative integer')
+          next.dailyRetentionDays = body.dailyRetentionDays
         }
-        if (typeof body.upstream === 'string' && body.upstream.trim() !== parseUpstream(state.upstream)?.url) state.upstream = body.upstream.trim()
-        if (Array.isArray(body.bypass)) {
-          state.bypass = body.bypass.filter(entry => typeof entry === 'string' && entry.trim() !== '').map(entry => entry.trim())
+        if (body.proxy !== undefined) {
+          if (!body.proxy || typeof body.proxy !== 'object' || Array.isArray(body.proxy)) throw new Error('proxy must be an object')
+          if (Object.keys(body.proxy).some(key => !['enabled', 'upstream'].includes(key))) throw new Error('invalid proxy fields')
+          if (body.proxy.enabled !== undefined && typeof body.proxy.enabled !== 'boolean') throw new Error('enabled must be boolean')
+          if (body.proxy.upstream !== undefined) {
+            if (typeof body.proxy.upstream !== 'string') throw new Error('upstream must be a string')
+            const value = body.proxy.upstream.trim()
+            if (value !== maskUrl(state.proxy.upstream)) next.proxy.upstream = value
+          }
+          if (body.proxy.enabled !== undefined) next.proxy.enabled = body.proxy.enabled
         }
-        if (Array.isArray(body.intranetSuffixes)) {
-          state.intranetSuffixes = body.intranetSuffixes.filter(entry => typeof entry === 'string' && entry.trim() !== '').map(entry => entry.trim())
-        }
-        if (typeof body.globalFailClosed === 'boolean') state.globalFailClosed = body.globalFailClosed
-        persist()
-        await probe()
-        await syncPolicy()
-        json(res, 200, snapshot())
-        return
-      }
-      if (req.method === 'POST' && action === 'subscription') {
-        const body = await readBody(req)
-        if (typeof body.url !== 'string') {
-          json(res, 400, { ok: false, error: 'url is required' })
-          return
-        }
-        // A masked URL returned to the panel must not replace the stored credentials on refresh.
-        const url = body.url.trim() === maskUrl(state.subscription.url) ? state.subscription.url : body.url.trim()
-        if (url === '') {
-          state.nodes = []
-          state.selected = ''
-          state.subscription = { url: '', updatedAt: 0, count: 0, skipped: [] }
-          nodeStatus.clear()
+        if (body.exclude !== undefined) next.exclude = normalizeRules(body.exclude)
+        if (next.proxy.upstream && !parseUpstream(next.proxy.upstream)) throw new Error('upstream must use HTTP, HTTPS, SOCKS5, SOCKS5H or Trojan')
+        if (next.proxy.enabled && !parseUpstream(next.proxy.upstream)) throw new Error('an upstream is required when enabled')
+        const run = switching.then(async () => {
+          const changed = state.proxy.enabled !== next.proxy.enabled || state.proxy.upstream !== next.proxy.upstream || JSON.stringify(state.exclude) !== JSON.stringify(next.exclude)
+          Object.assign(state, next)
           persist()
+          recorder.setDailyRetention(next.dailyRetentionDays)
+          if (changed) await syncPolicy()
           await probe()
-          json(res, 200, snapshot())
-          return
-        }
-        let text
-        try {
-          // Direct first, then through this process's own proxy: a subscription that is only
-          // reachable from the proxy side is exactly the case a user with a working hop has.
-          text = await fetchSubscription(url, {
-            via: proxyPort === 0 ? undefined : { host: '127.0.0.1', port: proxyPort },
-          })
-        } catch (error) {
-          json(res, 502, { ok: false, error: `cannot read the subscription: ${error.message}` })
-          return
-        }
-        const parsed = parseSubscription(text)
-        if (parsed.nodes.length === 0) {
-          json(res, 400, {
-            ok: false,
-            error: `the subscription answered ${parsed.format} but none of the ${parsed.skipped.length} hop(s) can be spoken here`,
-            skipped: parsed.skipped.slice(0, 50),
-          })
-          return
-        }
-        state.nodes = parsed.nodes
-        state.subscription = {
-          url,
-          updatedAt: Date.now(),
-          count: parsed.nodes.length,
-          skipped: parsed.skipped.slice(0, 50),
-        }
-        // A selection that no longer exists must not silently keep pointing at a hop that is gone.
-        if (state.selected !== 'auto' && !state.nodes.some(node => node.id === state.selected)) {
-          state.selected = 'auto'
-        }
-        await probeAll()
-        persist()
-        await probe()
-        json(res, 200, snapshot())
-        return
-      }
-      if (req.method === 'POST' && action === 'node') {
-        const body = await readBody(req)
-        if (typeof body.id !== 'string') {
-          json(res, 400, { ok: false, error: 'id is required' })
-          return
-        }
-        const id = body.id.trim()
-        if (id !== '' && id !== 'auto' && !state.nodes.some(node => node.id === id)) {
-          json(res, 400, { ok: false, error: `unknown node: ${id}` })
-          return
-        }
-        if (id === 'auto' && state.nodes.length === 0) {
-          json(res, 400, { ok: false, error: 'there are no nodes to choose from' })
-          return
-        }
-        state.selected = id
-        persist()
-        await probe()
-        json(res, 200, snapshot())
-        return
-      }
-      if (req.method === 'POST' && action === 'nodes/probe') {
-        await probeAll()
-        await probe()
+        })
+        switching = run.catch(() => {})
+        await run
         json(res, 200, snapshot())
         return
       }
@@ -890,96 +466,36 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
       json(res, 404, { ok: false, error: `unknown endpoint: ${req.method} ${pathname}` })
     } catch (error) {
       warn(`api ${req.method} ${pathname} failed: ${error.message}`)
-      json(res, 500, { ok: false, error: error.message })
+      json(res, 400, { ok: false, error: error.message })
     }
   }
 
-  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/clash-verge/api', handler: handleApi }), 'traffic-accounting: legacy API alias')
-
   ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/traffic-accounting/api', handler: handleApi }), 'traffic-accounting: api route')
-
-  const tool = {
-    name: 'egress_mode',
-    description:
-      'Switch this harness process\'s outbound network mode and read its traffic report. '
-      + 'Modes: "off" (leave the launch environment alone), "direct" (everything direct, still counted), '
-      + '"external" (public hosts through the upstream proxy, intranet and loopback direct), '
-      + '"global" (everything except loopback through the upstream proxy — use when an intranet target must be '
-      + 'reached from the proxy side). Switching affects requests made after the call, including spawned '
-      + 'shells; a running download keeps its route.',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        mode: {
-          type: 'string',
-          enum: MODES.map(entry => entry.id),
-          description: 'The egress mode to apply.',
-        },
-      },
-      required: ['mode'],
-    },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          mode: { type: 'string' },
-          summary: { type: 'string' },
-          upstream: { type: 'string' },
-          upstreamReachable: { type: 'boolean' },
-          proxy: { type: 'string' },
-          total: { type: 'string' },
-        },
-        required: ['mode', 'summary', 'upstream', 'upstreamReachable', 'proxy', 'total'],
-      },
-      render: (_args, value) => [{ type: 'text', text: value.summary }],
-    },
-    async execute(args) {
-      const next = typeof args?.mode === 'string' ? args.mode : ''
-      if (!MODE_IDS.has(next)) throw new Error(`mode must be one of ${[...MODE_IDS].join(', ')}`)
-      await setMode(next)
-      const view = snapshot()
-      const totals = view.stats.totals
-      const label = MODES.find(entry => entry.id === next)
-      const healthText = view.upstream.reachable
-        ? `可达（${view.upstream.latencyMs} ms）`
-        : next === 'global' && view.globalFailClosed
-          ? '不可达，全局模式按失败关闭处理（请求被拒绝，不会直连）'
-          : '不可达，已降级直连'
-      return {
-        mode: next,
-        summary: [
-          `出口模式：${label?.title ?? next}（${label?.subtitle ?? ''}）`,
-          `上游：${view.upstream.url || '未配置'} ${healthText}`,
-          `本地代理：${view.proxy.url}，策略：${view.proxy.installed ? '已安装' : view.proxy.envOnly ? '仅环境变量（子进程）' : '未接管'}`,
-          `累计：↓ ${formatBytes(totals.down)} ↑ ${formatBytes(totals.up)}，${totals.req} 个代理事务/隧道`,
-        ].join('\n'),
-        upstream: view.upstream.url,
-        upstreamReachable: view.upstream.reachable,
-        proxy: view.proxy.url,
-        total: `${formatBytes(totals.down)}↓ / ${formatBytes(totals.up)}↑`,
+  const tools = ['traffic_status', 'traffic_report', 'traffic_hosts', 'traffic_history'].map(toolName => ({
+    name: toolName,
+    description: 'Read persistent traffic measurements. Excluded and uncovered traffic is unmeasured. This tool never changes settings.',
+    parameters: { type: 'object', additionalProperties: false, properties: toolName === 'traffic_status' ? {} : {
+      range: { type: 'string', enum: ['session', 'today', '7d', '30d', 'all'] },
+      groupBy: { type: 'string', enum: ['host', 'history'] },
+      sortBy: { type: 'string', enum: ['totalBytes', 'uploadBytes', 'downloadBytes'] },
+      limit: { type: 'integer', minimum: 1, maximum: 400 }, host: { type: ['string', 'null'] },
+      resolution: { type: 'string', enum: ['second', 'minute', 'hour', 'day'] },
+    } },
+    output: { schema: { type: 'object' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
+    async execute(args: any = {}) {
+      if (toolName === 'traffic_status') {
+        if (Object.keys(args).length) throw new Error('traffic_status takes no arguments')
+        const view = snapshot()
+        return { proxy: view.proxy, health: view.health, coverage, rate: view.stats.rate,
+          totals: view.stats.totals, startedAt: view.stats.startedAt }
       }
+      return report({ ...args, groupBy: toolName === 'traffic_hosts' ? 'host' : toolName === 'traffic_history' ? 'history' : args.groupBy })
     },
-  }
-  // `tools` is deliberately absent from `inject` (see its comment): registering through the dynamic
-  // form waits for the registry instead of holding the panel itself in PENDING on a profile that
-  // has none.
-  if (typeof ctx.inject === 'function') {
-    ctx.inject(['tools'], (scoped) => {
-      scoped.effect(() => scoped.tools.register(tool), 'traffic-accounting: egress_mode tool')
-    })
-  } else {
-    warn('this context has no inject(): the egress_mode tool is not registered')
-  }
-
-  let ticks = 0
-  timer = setInterval(() => {
-    ticks += 1
-    void probe()
-    // Under 'auto' the choice is only as good as the last measurement, so re-measure every minute.
-    if (state.selected === 'auto' && state.nodes.length > 0 && ticks % 4 === 0) void probeAll()
-  }, 15_000)
+  }))
+  if (typeof ctx.inject === 'function') ctx.inject(['tools'], scoped => {
+    for (const tool of tools) scoped.effect(() => scoped.tools.register(tool), `traffic-accounting: ${tool.name}`)
+  })
+  timer = setInterval(() => { void probe() }, 15_000)
   timer.unref?.()
   statistics.start()
   // Register after the final statistics flush listener: retain ownership through exit persistence.
@@ -991,13 +507,8 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
   ctx.effect(() => closePlugin, 'traffic-accounting: teardown')
 
 
-  // Restoring a persisted mode is the point of persisting it, but a mode whose upstream is down at
-  // boot must not take the session's own transport with it: probe first, then install.
-  if (state.mode !== 'off') {
+  if (state.proxy.enabled) {
     await probe()
-    if (state.mode !== 'direct' && !health.ok) {
-      warn(`upstream unreachable at startup (${health.error}); the configured fallback or fail-closed policy applies`)
-    }
     await syncPolicy()
   }
   } catch (error) {

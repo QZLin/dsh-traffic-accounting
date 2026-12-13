@@ -27,503 +27,105 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const PANEL_ID = 'traffic-accounting'
 
-    const C = {
-      text: 'var(--dsw-alias-label-primary, #e6e6e6)',
-      text2: 'var(--dsw-alias-label-secondary, #a8a8a8)',
-      text3: 'var(--dsw-alias-label-tertiary, #7a7a7a)',
-      border: 'var(--dsw-alias-border-l2, #2f2f2f)',
-      borderStrong: 'var(--dsw-alias-border-l3, #3d3d3d)',
-      bg: 'var(--dsw-alias-bg-base, transparent)',
-      card: 'var(--dsw-alias-bg-layer-1, rgba(255,255,255,0.03))',
-      card2: 'var(--dsw-alias-bg-layer-2, rgba(255,255,255,0.06))',
-      brand: 'var(--dsw-alias-state-business-primary, #4f8cff)',
-      up: 'var(--dsw-alias-state-warn-primary, #f0a92b)',
-      down: 'var(--dsw-alias-state-success-primary, #35c78a)',
-      bad: 'var(--dsw-alias-state-error-primary, #ef5b5b)',
+    const zh = () => typeof navigator === 'undefined' || navigator.language.startsWith('zh')
+    const text = (en, cn) => zh() ? cn : en
+    const bytes = value => {
+      let n = Number(value) || 0, unit = 0
+      while (n >= 1024 && unit < 4) { n /= 1024; unit++ }
+      return n.toFixed(unit ? 2 : 0) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][unit]
     }
-
-    function formatBytes(bytes) {
-      const value = Number(bytes) || 0
-      if (value < 1024) return value + ' B'
-      const units = ['KB', 'MB', 'GB', 'TB']
-      let size = value / 1024
-      let unit = 0
-      while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit += 1 }
-      return size.toFixed(size >= 100 ? 0 : size >= 10 ? 1 : 2) + ' ' + units[unit]
-    }
-
-    function formatRate(bytesPerSecond) {
-      const value = Number(bytesPerSecond) || 0
-      return value < 1024 ? value + ' B/s' : formatBytes(value) + '/s'
-    }
-
-    function ago(timestamp) {
-      if (!timestamp) return '—'
-      const seconds = Math.max(0, Math.round((Date.now() - timestamp) / 1000))
-      if (seconds < 1) return '刚刚'
-      if (seconds < 60) return seconds + ' 秒前'
-      if (seconds < 3600) return Math.round(seconds / 60) + ' 分钟前'
-      return Math.round(seconds / 3600) + ' 小时前'
-    }
-
-    const CARD = {
-      border: '1px solid ' + C.border,
-      borderRadius: 10,
-      background: C.card,
-      padding: '12px 14px',
-    }
-
-    const CARD_TITLE = { fontSize: 12, color: C.text3, letterSpacing: '0.04em', marginBottom: 10 }
-
-    function Stat(props) {
-      return h('div', { style: { ...CARD, flex: '1 1 0', minWidth: 132 } },
-        h('div', { style: { fontSize: 11, color: C.text3, marginBottom: 6 } }, props.label),
-        h('div', { style: { fontSize: 19, fontWeight: 600, fontVariantNumeric: 'tabular-nums' } }, props.value),
-        props.hint ? h('div', { style: { fontSize: 11, color: C.text3, marginTop: 4 } }, props.hint) : null,
-      )
-    }
-
-    function ModeCard(props) {
-      const active = props.active
-      return h('button', {
-        type: 'button',
-        onClick: props.onClick,
-        disabled: props.busy,
-        title: props.mode.summary,
-        style: {
-          flex: '1 1 0',
-          minWidth: 150,
-          textAlign: 'left',
-          cursor: props.busy ? 'progress' : 'pointer',
-          border: '1px solid ' + (active ? C.brand : C.border),
-          background: active ? 'var(--dsw-alias-interactive-bg-hover, rgba(79,140,255,0.12))' : C.card,
-          borderRadius: 10,
-          padding: '12px 14px',
-          color: C.text,
-          outline: 'none',
-          transition: 'border-color 120ms ease, background 120ms ease',
-        },
-      },
-      h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
-        h('span', { style: { fontSize: 14, fontWeight: 600 } }, props.mode.title),
-        h('span', { style: { fontSize: 10, color: active ? C.brand : C.text3, letterSpacing: '0.06em' } }, props.mode.subtitle),
-      ),
-      h('div', { style: { fontSize: 11, lineHeight: 1.5, color: C.text3, marginTop: 6 } }, props.mode.summary),
-      )
-    }
-
-    function Sparkline(props) {
-      const buckets = props.buckets || []
-      const width = 600
-      const height = 84
-      const pad = 2
-      const values = buckets.map(bucket => (bucket.up || 0) + (bucket.down || 0))
-      const peak = Math.max(1, ...values)
-      const step = values.length > 1 ? (width - pad * 2) / (values.length - 1) : 0
-      const pointsFor = (pick) => buckets.map((bucket, index) => {
-        const value = pick(bucket)
-        const x = pad + index * step
-        const y = height - pad - (value / peak) * (height - pad * 2)
-        return x.toFixed(2) + ',' + y.toFixed(2)
-      }).join(' ')
-      const down = pointsFor(bucket => bucket.down || 0)
-      const up = pointsFor(bucket => bucket.up || 0)
-      const area = down === ''
-        ? ''
-        : pad.toFixed(2) + ',' + (height - pad) + ' ' + down + ' ' + (pad + (buckets.length - 1) * step).toFixed(2) + ',' + (height - pad)
-      return h('div', null,
-        h('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: 11, color: C.text3, marginBottom: 8 } },
-          h('span', { style: CARD_TITLE }, '最近 ' + buckets.length + ' 秒吞吐'),
-          h('span', null,
-            h('span', { style: { color: C.down } }, '■ 下行 '),
-            h('span', { style: { color: C.up, marginLeft: 10 } }, '■ 上行 '),
-            h('span', { style: { marginLeft: 10 } }, '峰值 ' + formatRate(peak) + '/s'),
-          ),
-        ),
-        h('svg', { viewBox: '0 0 ' + width + ' ' + height, preserveAspectRatio: 'none', style: { width: '100%', height: 84, display: 'block' } },
-          h('line', { x1: 0, y1: height - pad, x2: width, y2: height - pad, stroke: C.border, strokeWidth: 1 }),
-          area === '' ? null : h('polygon', { points: area, fill: C.down, opacity: 0.14 }),
-          h('polyline', { points: down, fill: 'none', stroke: C.down, strokeWidth: 1.5, vectorEffect: 'non-scaling-stroke' }),
-          h('polyline', { points: up, fill: 'none', stroke: C.up, strokeWidth: 1.5, vectorEffect: 'non-scaling-stroke' }),
-        ),
-      )
-    }
-
-    function SplitBar(props) {
-      const rows = props.rows || []
-      const total = rows.reduce((sum, row) => sum + row.value, 0)
-      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
-        rows.map(row => {
-          const share = total > 0 ? row.value / total : 0
-          return h('div', { key: row.label },
-            h('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: 11, color: C.text2, marginBottom: 4 } },
-              h('span', null, row.label),
-              h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, formatBytes(row.value) + ' · ' + Math.round(share * 100) + '%'),
-            ),
-            h('div', { style: { height: 6, borderRadius: 3, background: C.card2, overflow: 'hidden' } },
-              h('div', { style: { width: Math.max(share * 100, share > 0 ? 2 : 0) + '%', height: '100%', background: row.color || C.brand, borderRadius: 3 } }),
-            ),
-          )
-        }),
-      )
-    }
-
-    function HostTable(props) {
-      const hosts = props.hosts || []
-      const headStyle = { fontSize: 11, color: C.text3, textAlign: 'left', padding: '4px 8px', fontWeight: 500 }
-      const cellStyle = { fontSize: 12, padding: '6px 8px', borderTop: '1px solid ' + C.border, fontVariantNumeric: 'tabular-nums' }
-      if (hosts.length === 0) {
-        return h('div', { style: { fontSize: 12, color: C.text3, padding: '10px 0' } }, '还没有流量经过本地代理。')
-      }
-      return h('table', { style: { width: '100%', borderCollapse: 'collapse' } },
-        h('thead', null,
-          h('tr', null,
-            h('th', { style: headStyle }, '目标'),
-            h('th', { style: { ...headStyle, textAlign: 'right' } }, '下行'),
-            h('th', { style: { ...headStyle, textAlign: 'right' } }, '上行'),
-            h('th', { style: { ...headStyle, textAlign: 'right' } }, '总流量'),
-            h('th', { style: { ...headStyle, textAlign: 'right' } }, '事务/隧道'),
-            h('th', { style: headStyle }, '路由'),
-            h('th', { style: { ...headStyle, textAlign: 'right' } }, '最近'),
-          ),
-        ),
-        h('tbody', null,
-          hosts.map(host => h('tr', { key: host.host },
-            h('td', { style: { ...cellStyle, maxWidth: 320, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: host.host }, host.host),
-            h('td', { style: { ...cellStyle, textAlign: 'right', color: C.down } }, formatBytes(host.down)),
-            h('td', { style: { ...cellStyle, textAlign: 'right', color: C.up } }, formatBytes(host.up)),
-            h('td', { style: { ...cellStyle, textAlign: 'right' } }, formatBytes(host.up + host.down)),
-            h('td', { style: { ...cellStyle, textAlign: 'right', color: C.text2 } }, String(host.req)),
-            h('td', { style: cellStyle },
-              h('span', {
-                style: {
-                  fontSize: 10,
-                  padding: '1px 6px',
-                  borderRadius: 999,
-                  border: '1px solid ' + (host.route === 'upstream' ? C.brand : C.border),
-                  color: host.route === 'upstream' ? C.brand : C.text3,
-                },
-              }, host.route === 'upstream' ? '上游' : host.route === 'blocked' ? '失败关闭' : '直连'),
-            ),
-            h('td', { style: { ...cellStyle, textAlign: 'right', color: C.text3 } }, ago(host.last)),
-          )),
-        ),
-      )
-    }
-
-    function Pill(props) {
-      return h('span', {
-        style: {
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 6,
-          fontSize: 11,
-          padding: '3px 9px',
-          borderRadius: 999,
-          border: '1px solid ' + (props.bad ? C.bad : props.accent ? C.brand : C.border),
-          color: props.bad ? C.bad : props.accent ? C.brand : C.text2,
-          background: C.card,
-        },
-      },
-      h('span', { style: { width: 6, height: 6, borderRadius: 3, background: props.bad ? C.bad : props.accent ? C.brand : C.text3 } }),
-      props.children,
-      )
-    }
-
-    function NodeTable(props) {
-      if (props.nodes.length === 0) {
-        return h('div', { style: { fontSize: 12, color: C.text3, padding: '6px 0' } },
-          '还没有节点。填一个订阅地址，Clash 配置、base64、或一行一个的 URI 都能读。')
-      }
-      const rowStyle = { display: 'grid', gridTemplateColumns: '18px minmax(0, 1fr) 62px 74px 58px', gap: 8, alignItems: 'center', fontSize: 12, padding: '5px 6px', borderRadius: 6 }
-      const healthy = (node) => node.ok ? { color: C.down } : { color: C.bad }
-      const line = (key, active, onClick, name, type, latency, ok) => h('div', {
-        key,
-        onClick,
-        style: {
-          ...rowStyle,
-          cursor: onClick === undefined ? 'default' : 'pointer',
-          background: active ? C.card2 : 'transparent',
-          outline: active ? '1px solid ' + C.brand : 'none',
-        },
-      },
-        h('div', { style: { color: active ? C.brand : C.text3 } }, active ? '●' : '○'),
-        h('div', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: name }, name),
-        h('div', { style: { color: C.text3 } }, type),
-        h('div', { style: { ...healthy({ ok }), textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, ok ? latency + ' ms' : '—'),
-        h('div', { style: { color: C.text3, textAlign: 'right' } }, ok ? '在线' : '不可达'),
-      )
-      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
-        line('manual', props.selected === '', props.onSelect === undefined ? undefined : () => props.onSelect(''),
-          '手动上游（用下面填的地址）', '—', 0, true),
-        line('auto', props.selected === 'auto', props.onSelect === undefined ? undefined : () => props.onSelect('auto'),
-          '自动：最快的在线节点', 'auto', 0, true),
-        props.nodes.map(node => line(node.id, props.selected === node.id,
-          props.onSelect === undefined ? undefined : () => props.onSelect(node.id),
-          node.name, node.type, node.latencyMs, node.ok)),
-      )
-    }
-
-    function EgressPanel() {
+    const section = { padding: 16, border: '1px solid var(--dsw-alias-border-l2, #8884)', borderRadius: 8, marginBottom: 16 }
+    function TrafficPanel() {
       const [view, setView] = React.useState(null)
+      const [draft, setDraft] = React.useState(null)
       const [error, setError] = React.useState('')
-      const [busy, setBusy] = React.useState('')
-      const [upstreamDraft, setUpstreamDraft] = React.useState('')
-      const [draftTouched, setDraftTouched] = React.useState(false)
-      const [subDraft, setSubDraft] = React.useState('')
-      const [subTouched, setSubTouched] = React.useState(false)
-      // The host half mints a token per process and only answers same-origin reads, so a cross-site
-      // page can never learn it. Every mutation echoes it back.
-      const tokenRef = React.useRef('')
-
-      const call = React.useCallback(async (action, body) => {
-        const headers = body === undefined
-          ? { accept: 'application/json' }
-          : { 'content-type': 'application/json', 'x-traffic-accounting-token': tokenRef.current }
-        const response = await fetch('/traffic-accounting/api/' + action, body === undefined
-          ? { method: 'GET', headers }
-          : { method: 'POST', headers, body: JSON.stringify(body) })
-        const payload = await response.json().catch(() => ({ ok: false, error: 'invalid response' }))
-        if (typeof payload.token === 'string' && payload.token !== '') tokenRef.current = payload.token
-        if (!response.ok || payload.ok === false) throw new Error(payload.error || ('HTTP ' + response.status))
-        return payload
-      }, [])
-
+      const [busy, setBusy] = React.useState(false)
+      const [range, setRange] = React.useState('today')
+      const [resolution, setResolution] = React.useState('minute')
+      const [sortBy, setSort] = React.useState('totalBytes')
+      const [search, setSearch] = React.useState('')
+      const [offset, setOffset] = React.useState(0)
+      const [report, setReport] = React.useState(null)
+      const api = async (action, body?) => {
+        const response = await fetch('/traffic-accounting/api/' + action, body === undefined ? {} : {
+          method: 'POST', headers: { 'content-type': 'application/json', 'x-traffic-accounting-token': view?.token ?? '' }, body: JSON.stringify(body),
+        })
+        const result = await response.json()
+        if (!response.ok) throw new Error(result.error || 'Request failed')
+        return result
+      }
       React.useEffect(() => {
         let alive = true
-        const load = async () => {
+        const poll = async () => {
           try {
-            const payload = await call('state')
-            if (!alive) return
-            setView(payload)
-            setError('')
-            if (!draftTouched) setUpstreamDraft(payload.upstream.configured || '')
-            if (!subTouched) setSubDraft((payload.subscription || {}).url || '')
-          } catch (cause) {
-            if (alive) setError(String(cause.message || cause))
-          }
+            const result = await api('state')
+            if (alive) { setView(result); setDraft(previous => previous ?? { proxy: { enabled: result.proxy.enabled, upstream: result.proxy.upstream }, exclude: result.exclude.join('\n') }) }
+          } catch (e) { if (alive) setError(e.message) }
         }
-        void load()
-        const timer = setInterval(load, 1500)
+        void poll()
+        const timer = setInterval(poll, 2000)
         return () => { alive = false; clearInterval(timer) }
-      }, [call, draftTouched, subTouched])
-
-      const run = async (tag, action, body) => {
-        setBusy(tag)
-        try {
-          const payload = await call(action, body)
-          setView(payload)
-          setError('')
-        } catch (cause) {
-          setError(String(cause.message || cause))
-        } finally {
-          setBusy('')
+      }, [])
+      React.useEffect(() => {
+        let alive = true
+        const poll = async () => {
+          try {
+            const result = await api('report?' + new URLSearchParams({ range, resolution, sortBy, search, offset: String(offset), limit: '20' }))
+            if (alive) setReport(result)
+          } catch (e) { if (alive) setError(e.message) }
         }
+        void poll(); const timer = setInterval(poll, 3000)
+        return () => { alive = false; clearInterval(timer) }
+      }, [range, resolution, sortBy, search, offset])
+      const run = async (action, body) => {
+        setBusy(true); setError('')
+        try { const result = await api(action, body); setView(result); if (action === 'config') setDraft({ proxy: { enabled: result.proxy.enabled, upstream: result.proxy.upstream }, exclude: result.exclude.join('\n') }) }
+        catch (e) { setError(e.message) } finally { setBusy(false) }
       }
-
-      if (view === null) {
-        return h('div', { style: { padding: 24, color: C.text3, fontSize: 13 } }, error || '正在加载流量统计…')
-      }
-
-      const stats = view.stats
-      const totals = stats.totals
-      const modeRows = [
-        { label: '上游代理', value: (stats.byRoute.upstream || {}).down + (stats.byRoute.upstream || {}).up || 0, color: C.brand },
-        { label: '直连', value: (stats.byRoute.direct || {}).down + (stats.byRoute.direct || {}).up || 0, color: C.down },
+      if (!view || !draft) return h('div', { style: section }, error || text('Loading traffic statistics…', '正在加载流量统计…'))
+      const button = (label, onClick, disabled = busy) => h('button', { type: 'button', onClick, disabled, style: { margin: 4, padding: '6px 12px' } }, label)
+      const select = (value, onChange, options) => h('select', { value, onChange: event => onChange(event.target.value), style: { margin: 4 } }, options.map(([key, label]) => h('option', { key, value: key }, label)))
+      const cards = [
+        [text('Download', '累计下载'), bytes(view.stats.totals.down)],
+        [text('Upload', '累计上传'), bytes(view.stats.totals.up)],
+        [text('Total', '总流量'), bytes(view.stats.totals.up + view.stats.totals.down)],
+        [text('Download speed', '下载速度'), bytes(view.stats.rate.down) + '/s'],
+        [text('Upload speed', '上传速度'), bytes(view.stats.rate.up) + '/s'],
       ]
-      const activeMode = view.modes.find(mode => mode.id === view.mode) || view.modes[0]
-
-      return h('div', { style: { height: '100%', overflowY: 'auto', background: C.bg, color: C.text, padding: '20px 24px 32px', fontFamily: 'var(--dsw-font-family, system-ui)', display: 'flex', flexDirection: 'column', gap: 16 } },
-        // Header
-        h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', gap: 12, justifyContent: 'space-between' } },
-          h('div', null,
-            h('div', { style: { fontSize: 17, fontWeight: 600, letterSpacing: '0.01em' } }, '流量统计'),
-            h('div', { style: { fontSize: 12, color: C.text3, marginTop: 4 } }, 'Traffic Accounting · 持久化字节统计 · 可选网络出口'),
-          ),
-          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
-            h(Pill, { accent: view.proxy.installed, bad: view.proxy.envOnly }, view.proxy.installed
-              ? '已接管 ' + view.proxy.url
-              : view.proxy.envOnly ? '仅子进程 ' + view.proxy.url : '未接管'),
-            h(Pill, { bad: !view.upstream.reachable, accent: view.upstream.reachable }, view.upstream.url || '无上游'),
-            view.fallback.count > 0
-              ? h(Pill, { bad: false }, '降级直连 ' + view.fallback.count + ' 次')
-              : null,
-            view.blocked && view.blocked.count > 0
-              ? h(Pill, { bad: true }, '失败关闭 ' + view.blocked.count + ' 次')
-              : null,
-          ),
+      const trends = report?.trends ?? []
+      const max = Math.max(1, ...trends.map(row => Math.max(row.up, row.down)))
+      const points = key => trends.map((row, i) => `${i * 600 / Math.max(1, trends.length - 1)},${100 - row[key] * 95 / max}`).join(' ')
+      return h('div', { style: { padding: 16, maxWidth: 1200, margin: 'auto', color: 'inherit' } },
+        error && h('p', { role: 'alert', style: { color: '#e65b5b' } }, error),
+        h('section', { style: section },
+          h('h2', null, text('Proxy', '代理')),
+          h('label', null, h('input', { type: 'checkbox', role: 'switch', checked: draft.proxy.enabled, onChange: event => setDraft({ ...draft, proxy: { ...draft.proxy, enabled: event.target.checked } }) }), text(' Enable proxy', ' 启用代理')),
+          h('label', { style: { display: 'block', marginTop: 8 } }, text('Upstream proxy address', '上游代理地址'), h('input', { type: 'text', value: draft.proxy.upstream, placeholder: 'socks5h://127.0.0.1:1080', onChange: event => setDraft({ ...draft, proxy: { ...draft.proxy, upstream: event.target.value } }), style: { width: '100%', boxSizing: 'border-box', marginTop: 4 } })),
+          h('details', null, h('summary', null, text('Exclusion rules', '排除规则')), h('textarea', { 'aria-label': text('Exclusion rules, one per line', '排除规则，每行一条'), value: draft.exclude, rows: 6, onChange: event => setDraft({ ...draft, exclude: event.target.value }), style: { width: '100%', boxSizing: 'border-box' } }), h('p', null, text('Excluded destinations connect directly without accounting. CIDRs match IP literals only; no extra DNS lookup.', '排除目标直连且不计数。CIDR 仅匹配 IP 字面量，不额外查询 DNS。'))),
+          button(text('Apply / Save', '应用 / 保存'), () => void run('config', { proxy: draft.proxy, exclude: draft.exclude.split('\n').map(value => value.trim()).filter(Boolean) })),
+          button(text('Test saved connection', '测试已保存连接'), () => void run('probe', {})),
+          h('p', { role: 'status' }, (view.proxy.enabled ? text('Enabled', '已启用') : text('Disabled', '已禁用')) + ' · ' + (view.health.ok ? text('Upstream reachable', '上游可达') : view.health.error) + ' · ' + text('TCP health check; authentication is verified by transfers.', 'TCP 健康检查；认证由实际传输验证。')),
         ),
-
-        error === ''
-          ? null
-          : h('div', { style: { ...CARD, borderColor: C.bad, color: C.bad, fontSize: 12 } }, error),
-
-        // Live numbers
-        h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap' } },
-          h(Stat, { label: '累计总流量', value: formatBytes(totals.up + totals.down), hint: '自上次清零起 · 重启保留' }),
-          h(Stat, { label: '累计下行', value: formatBytes(totals.down), hint: '起始时间 ' + new Date(stats.startedAt).toLocaleString() }),
-          h(Stat, { label: '累计上行', value: formatBytes(totals.up), hint: totals.req + ' 个代理事务/隧道' }),
-          h(Stat, { label: '实时下行', value: formatRate(stats.rate.down), hint: '近 5 秒均值' }),
-          h(Stat, { label: '实时上行', value: formatRate(stats.rate.up), hint: '近 5 秒均值' }),
-          h(Stat, {
-            label: '活动连接',
-            value: String(stats.connections.live),
-            hint: '累计 ' + stats.connections.total + ' 条',
-          }),
-        ),
-
-        // Chart
-        h('div', CARD, h('div', { style: CARD_TITLE }, '最近 180 秒流量'), h(Sparkline, { buckets: stats.buckets }), h('p', { style: { fontSize: 11, color: C.text3 } }, '累计流量自上次清零起保留，重启后恢复；仅保留最近 180 秒曲线。活动连接重启后归零。HTTPS 隧道内的独立请求不可见。')),
-
-        // Hosts
-        h('div', CARD,
-          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
-            h('div', { style: CARD_TITLE }, '目标主机 Top 20'),
-            h('button', {
-              type: 'button',
-              onClick: () => void run('reset', 'reset', {}),
-              disabled: busy !== '',
-              style: { fontSize: 11, color: C.text2, background: 'transparent', border: '1px solid ' + C.border, borderRadius: 6, padding: '3px 9px', cursor: 'pointer' },
-            }, busy === 'reset' ? '清零中…' : '清零统计'),
-          ),
-          h(HostTable, { hosts: stats.hosts }),
-          h('p', { style: { fontSize: 11, color: C.text3 } }, '主机路由为最近一次实际路由；主机字节为累计值。HTTP 统计正文，CONNECT 统计转发流；绕过代理的流量不计入。'),
-        ),
-
-        // Split + routes
-        h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap' } },
-          h('div', { style: { ...CARD, flex: '2 1 320px' } },
-            h('div', { style: CARD_TITLE }, '流量去向'),
-            h(SplitBar, { rows: modeRows }),
-          ),
-          h('div', { style: { ...CARD, flex: '1 1 220px' } },
-            h('div', { style: CARD_TITLE }, '模式分布'),
-            h(SplitBar, {
-              rows: view.modes.map((mode, index) => ({
-                label: mode.title,
-                value: ((stats.byMode[mode.id] || {}).down || 0) + ((stats.byMode[mode.id] || {}).up || 0),
-                color: [C.text3, C.text2, C.brand, C.up][index] || C.brand,
-              })),
-            }),
-          ),
-        ),
-
-        h('div', { style: CARD_TITLE }, '网络出口 / Network Egress'),
-        // Presets
-        h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap' } },
-          view.modes.map(mode => h(ModeCard, {
-            key: mode.id,
-            mode,
-            active: mode.id === view.mode,
-            busy: busy === 'mode',
-            onClick: () => { if (mode.id !== view.mode) void run('mode', 'mode', { mode: mode.id }) },
-          })),
-        ),
-
-        // Nodes and subscription
-        h('div', CARD,
-          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexWrap: 'wrap', gap: 8 } },
-            h('div', { style: CARD_TITLE }, '节点与订阅'),
-            h('div', { style: { display: 'flex', gap: 8 } },
-              h('button', {
-                type: 'button',
-                disabled: busy !== '' || view.nodes.length === 0,
-                onClick: () => void run('nodes', 'nodes/probe', {}),
-                style: { fontSize: 11, color: C.text2, background: 'transparent', border: '1px solid ' + C.border, borderRadius: 6, padding: '3px 9px', cursor: 'pointer' },
-              }, busy === 'nodes' ? '测速中…' : '节点测速'),
-              h('button', {
-                type: 'button',
-                disabled: busy !== '' || view.nodes.length === 0 || view.selected === 'auto',
-                onClick: () => void run('auto', 'node', { id: 'auto' }),
-                style: { fontSize: 11, color: C.text2, background: 'transparent', border: '1px solid ' + C.border, borderRadius: 6, padding: '3px 9px', cursor: 'pointer' },
-              }, '自动选最快'),
-            ),
-          ),
-          h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' } },
-            h('input', {
-              value: subDraft,
-              placeholder: '订阅地址：https://…/sub（Clash 配置 / base64 / URI 列表）',
-              onChange: (event) => { setSubTouched(true); setSubDraft(event.target.value) },
-              style: {
-                flex: '1 1 260px',
-                minWidth: 200,
-                background: C.card2,
-                color: C.text,
-                border: '1px solid ' + C.border,
-                borderRadius: 6,
-                padding: '6px 9px',
-                fontSize: 12,
-                outline: 'none',
-              },
-            }),
-            h('button', {
-              type: 'button',
-              disabled: busy !== '',
-              onClick: () => void run('sub', 'subscription', { url: subDraft }).then(() => setSubTouched(false)),
-              style: { fontSize: 12, color: '#fff', background: C.brand, border: 'none', borderRadius: 6, padding: '6px 12px', cursor: 'pointer' },
-            }, busy === 'sub' ? '拉取中…' : '拉取订阅'),
-            view.subscription.url === ''
-              ? null
-              : h('button', {
-                type: 'button',
-                disabled: busy !== '',
-                onClick: () => void run('clear', 'subscription', { url: '' }).then(() => { setSubDraft(''); setSubTouched(false) }),
-                style: { fontSize: 12, color: C.text2, background: 'transparent', border: '1px solid ' + C.border, borderRadius: 6, padding: '6px 12px', cursor: 'pointer' },
-              }, '清除节点'),
-          ),
-          h(NodeTable, {
-            nodes: view.nodes,
-            selected: view.selected,
-            onSelect: busy === '' ? (id) => void run('node', 'node', { id }) : undefined,
-          }),
-          h('div', { style: { fontSize: 11, color: C.text3, marginTop: 8, lineHeight: 1.6 } },
-            view.subscription.url === ''
-              ? '订阅是可选的：不填就用手动上游。拉取会先直连，不通再经本机代理重试。'
-              : view.subscription.count + ' 个可用节点 · ' + ago(view.subscription.updatedAt) + ' 拉取'
-                + (view.subscription.skipped.length > 0
-                  ? ' · ' + view.subscription.skipped.length + ' 个读不了（' + view.subscription.skipped.slice(0, 3).map(entry => entry.reason).join('；') + '）'
-                  : ''),
-          ),
-        ),
-
-        // Footer: upstream + probe
-        h('div', { style: { ...CARD, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' } },
-          h('div', { style: { fontSize: 12, color: C.text2 } }, '上游代理'),
-          h('input', {
-            value: upstreamDraft,
-            placeholder: 'http://127.0.0.1:' + view.upstream.detectedPort + ' 或 socks5://127.0.0.1:1080',
-            onChange: (event) => { setDraftTouched(true); setUpstreamDraft(event.target.value) },
-            style: {
-              flex: '1 1 220px',
-              minWidth: 180,
-              background: C.card2,
-              color: C.text,
-              border: '1px solid ' + C.border,
-              borderRadius: 6,
-              padding: '6px 9px',
-              fontSize: 12,
-              outline: 'none',
-            },
-          }),
-          h('button', {
-            type: 'button',
-            disabled: busy !== '',
-            onClick: () => void run('config', 'config', { upstream: upstreamDraft }).then(() => setDraftTouched(false)),
-            style: { fontSize: 12, color: '#fff', background: C.brand, border: 'none', borderRadius: 6, padding: '6px 12px', cursor: 'pointer' },
-          }, busy === 'config' ? '保存中…' : '保存'),
-          h('button', {
-            type: 'button',
-            disabled: busy !== '',
-            onClick: () => void run('probe', 'probe', {}),
-            style: { fontSize: 12, color: C.text2, background: 'transparent', border: '1px solid ' + C.border, borderRadius: 6, padding: '6px 12px', cursor: 'pointer' },
-          }, busy === 'probe' ? '探测中…' : '探测上游'),
-          h('div', { style: { flexBasis: '100%', fontSize: 11, color: C.text3 } },
-            (view.upstream.configured === ''
-              ? '自动探测本机代理端口 ' + view.upstream.detectedPort + '（来自 ' + view.upstream.detectedSource + '）'
-              : (view.upstream.protocol || 'http') + ' 上游 · 探测端口 ' + view.upstream.detectedPort)
-            + ' · 探测于 ' + ago(view.upstream.checkedAt)
-            + (view.upstream.error ? ' · ' + view.upstream.error : ''),
-          ),
+        h('section', { style: section }, h('h2', null, text('Traffic', '流量')),
+          h('div', { style: { display: 'flex', gap: 16, flexWrap: 'wrap' } }, cards.map(([label, value]) => h('div', { key: label, style: { flex: '1 1 140px' } }, h('small', null, label), h('div', { style: { fontSize: 24 } }, value)))),
+          h('p', null, text('Statistics start: ', '统计开始：') + new Date(view.stats.startedAt).toLocaleString()),
+          select(range, value => { setRange(value); setOffset(0) }, [['session', text('Session', '本次会话')], ['today', text('Today', '今天')], ['7d', text('Last 7 days', '最近7天')], ['30d', text('Last 30 days', '最近30天')], ['all', text('All time', '全部')]]),
+          select(resolution, setResolution, [['second', text('Seconds (3 minutes)', '秒（3分钟）')], ['minute', text('Minutes (7 days)', '分钟（7天）')], ['hour', text('Hours (90 days)', '小时（90天）')], ['day', text('Days', '天')]]),
+          h('p', null, text('Selected range: ', '所选范围：') + bytes(report?.totals.totalBytes)),
+          trends.length ? h('svg', { viewBox: '0 0 600 110', role: 'img', 'aria-label': text('Upload and download bytes per bucket', '每个时间桶的上传下载字节数'), style: { width: '100%', maxHeight: 220 } }, h('polyline', { points: points('down'), stroke: '#35c78a', fill: 'none', strokeWidth: 2 }), h('polyline', { points: points('up'), stroke: '#f0a92b', fill: 'none', strokeWidth: 2 })) : h('p', null, text('No recorded buckets for this range.', '该范围没有已记录的时间桶。')),
+          trends.length > 0 && h('p', null, new Date(trends[0].t * 1000).toLocaleString() + ' — ' + new Date(trends[trends.length - 1].t * 1000).toLocaleString() + ' · ↓ green / ↑ amber · ' + bytes(max) + '/bucket'),
+          h('h3', null, text('Destination hosts', '目标主机')),
+          h('input', { placeholder: text('Search hosts', '搜索主机'), 'aria-label': text('Search hosts', '搜索主机'), value: search, onChange: event => { setSearch(event.target.value); setOffset(0) } }),
+          select(sortBy, value => { setSort(value); setOffset(0) }, [['totalBytes', text('Total', '总量')], ['downloadBytes', text('Download', '下载')], ['uploadBytes', text('Upload', '上传')]]),
+          h('div', { style: { overflowX: 'auto' } }, h('table', { style: { width: '100%', textAlign: 'left' } },
+            h('thead', null, h('tr', null, [text('Host', '主机'), '↓', '↑', text('Total', '总量'), text('Transactions', '事务'), text('First seen', '首次出现'), text('Last seen', '最后出现')].map(label => h('th', { key: label }, label)))),
+            h('tbody', null, (report?.hosts ?? []).map(row => h('tr', { key: row.host }, [row.host, bytes(row.downloadBytes), bytes(row.uploadBytes), bytes(row.totalBytes), row.transactions, row.firstSeen ? new Date(row.firstSeen).toLocaleString() : '—', new Date(row.lastSeen).toLocaleString()].map((value, i) => h('td', { key: i }, value))))))),
+          button(text('Previous', '上一页'), () => setOffset(Math.max(0, offset - 20)), offset === 0),
+          button(text('Next', '下一页'), () => setOffset(offset + 20), offset + 20 >= (report?.hostCount ?? 0)),
+          h('details', null, h('summary', null, text('Measured route and connection details', '已测量路由与连接详情')), h('pre', { style: { whiteSpace: 'pre-wrap' } }, JSON.stringify({ connections: view.stats.connections, routes: view.stats.byRoute }, null, 2))),
+          h('p', null, text('Only included traffic passing through the proxy is measured. Excluded traffic and clients outside proxy coverage are unmeasured. CONNECT is one proxy transaction, not individual encrypted HTTP requests.', '仅计量经过代理的未排除流量。排除流量及代理覆盖外的客户端不计量。CONNECT 是一个代理事务，无法识别其中单独的加密 HTTP 请求。')),
+          h('small', null, report?.coverage.limitations),
+          button(text('Reset statistics', '重置统计'), () => { if (window.confirm(text('Permanently reset all traffic statistics and history?', '永久重置全部流量统计和历史？'))) void run('reset', {}) }),
         ),
       )
     }
@@ -548,7 +150,7 @@ window.__ModuleLoader__.load({
       // (keyed by the same id the sidebar list addresses), `sidebar.panellist` is the row that
       // selects it.
       ctx.slots.inject('main', function* () {
-        yield ctx.slots.register({ name: 'main', key: PANEL_ID }, EgressPanel)
+        yield ctx.slots.register({ name: 'main', key: PANEL_ID }, TrafficPanel)
       })
       ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
         name: 'sidebar.panellist',

@@ -116,7 +116,7 @@ assert.match(iconMarkup, /width="16"/)
 // Before its first poll returns, the panel renders a placeholder; that path must not throw.
 const panelMarkup = renderToStaticMarkup(React.createElement(panel.component, {}))
 assert.ok(panelMarkup.length > 0)
-assert.match(panelMarkup, /正在加载流量统计/)
+assert.match(panelMarkup, /正在加载流量统计|Loading traffic statistics/)
 
 console.log('ok    bundle contract')
 console.log('ok    slot registrations: main + sidebar.panellist')

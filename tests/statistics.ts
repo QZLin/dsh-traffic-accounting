@@ -152,7 +152,7 @@ test('plugin unload, restart, API reset and second restart preserve the expected
       effect(factory) { disposers.push(factory()) },
       webServer: { register(value) { route = value; return () => {} } },
     }
-    await apply(ctx)
+    await apply(ctx, { proxy: { enabled: true, upstream: `http://127.0.0.1:${(origin.address() as net.AddressInfo).port}` }, exclude: [] })
     let closed = false
     const close = async () => {
       if (closed) return
@@ -175,6 +175,12 @@ test('plugin unload, restart, API reset and second restart preserve the expected
     }
   }
   const origin = http.createServer((req, res) => res.end('persisted traffic'))
+  origin.on('connect', (req, socket) => {
+    const tunnel = net.connect((origin.address() as net.AddressInfo).port, '127.0.0.1', () => {
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n'); socket.pipe(tunnel); tunnel.pipe(socket)
+    })
+    socket.on('close', () => tunnel.destroy()); socket.on('error', () => tunnel.destroy())
+  })
   await new Promise(resolve => origin.listen(0, '127.0.0.1', () => resolve(undefined)))
   t.after(() => new Promise(resolve => origin.close(resolve)))
   const first = await mount()
@@ -231,7 +237,7 @@ test('fallback and blocked updates alone flush periodically and on close', async
   assert.equal(second.recorder.snapshot().totals.req, 0)
 })
 
-test('trusted host migration precedence and legacy API/token alias remain protected', async t => {
+test('trusted host migration precedence and API/token remain protected', async t => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'traffic-accounting-auth-'))
   const previous = { HOME: process.env.HOME, TRAFFIC_ACCOUNTING_TRUSTED_HOSTS: process.env.TRAFFIC_ACCOUNTING_TRUSTED_HOSTS, CLASH_VERGE_TRUSTED_HOSTS: process.env.CLASH_VERGE_TRUSTED_HOSTS }
   t.after(() => {
@@ -251,12 +257,12 @@ test('trusted host migration precedence and legacy API/token alias remain protec
     await apply(ctx)
     try {
       await assert.rejects(apply(ctx), /storage is locked/)
-      assert.equal(routes[0].handler, routes[1].handler)
+      assert.equal(routes.length, 1)
       const call = async (host, mutationToken: string = undefined, site = 'same-origin') => {
         let status, payload
         const req = Readable.from(mutationToken ? [Buffer.from('{}')] : [])
-        Object.assign(req, { method: mutationToken ? 'POST' : 'GET', url: `/clash-verge/api/${mutationToken ? 'reset' : 'state'}`,
-          headers: { host, 'sec-fetch-site': site, ...(mutationToken ? { 'content-type': 'application/json', 'x-clash-verge-token': mutationToken } : {}) } })
+        Object.assign(req, { method: mutationToken ? 'POST' : 'GET', url: `/traffic-accounting/api/${mutationToken ? 'reset' : 'state'}`,
+          headers: { host, 'sec-fetch-site': site, ...(mutationToken ? { 'content-type': 'application/json', 'x-traffic-accounting-token': mutationToken } : {}) } })
         await routes[0].handler(req, { writeHead(value) { status = value }, end(text) { payload = JSON.parse(text) } })
         return { status, payload }
       }
@@ -270,5 +276,36 @@ test('trusted host migration precedence and legacy API/token alias remain protec
     } finally {
       for (const dispose of disposers) if (typeof dispose === 'function') await dispose()
     }
+  }
+})
+
+test('legacy mode configuration migrates without resetting cumulative statistics', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'traffic-config-migration-'))
+  const previousHome = process.env.HOME
+  t.after(() => { if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome; rmSync(root, { recursive: true, force: true }) })
+  for (const mode of ['off', 'direct', 'external', 'global']) {
+    process.env.HOME = path.join(root, mode)
+    const directory = path.join(process.env.HOME, '.dsh/storages/traffic-accounting')
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(path.join(directory, 'state.json'), JSON.stringify({ mode, upstream: 'http://127.0.0.1:9', nodes: [{ id: 'old', url: 'http://127.0.0.1:9' }], selected: 'old', subscription: { url: 'http://old.example' } }))
+    const recorder = createRecorder()
+    recorder.request('legacy.example', 'upstream', mode); recorder.traffic('legacy.example', 'upstream', mode, 123, 456)
+    const { history, session, sessionStartedAt, now, rate, ...stats } = recorder.snapshot()
+    stats.connections.live = 0
+    writeFileSync(path.join(directory, 'stats.json'), JSON.stringify({ version: 1, stats, fallback: { count: 0, lastAt: 0, lastHost: '' }, blocked: { count: 0, lastAt: 0, lastHost: '' } }))
+    let route
+    const disposers = []
+    await apply({ logger: { info() {}, warn() {} }, effect(factory) { disposers.push(factory()) }, webServer: { register(value) { route = value; return () => {} } } })
+    try {
+      const req = Readable.from([])
+      Object.assign(req, { method: 'GET', url: '/traffic-accounting/api/state', headers: { host: 'localhost' } })
+      let view
+      await route.handler(req, { writeHead(code) { assert.equal(code, 200) }, end(text) { view = JSON.parse(text) } })
+      assert.equal(view.proxy.enabled, ['external', 'global'].includes(mode))
+      assert.deepEqual(view.stats.totals, { up: 123, down: 456, req: 1 })
+      assert.equal(view.stats.history.day.length, 0, 'legacy totals have no invented history')
+      const state = JSON.parse(readFileSync(path.join(directory, 'state.json'), 'utf8'))
+      for (const obsolete of ['mode', 'nodes', 'selected', 'subscription']) assert.equal(state[obsolete], undefined)
+    } finally { for (const dispose of disposers) if (typeof dispose === 'function') await dispose() }
   }
 })

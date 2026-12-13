@@ -49,7 +49,7 @@ export function createStatisticsStore({ file, recorder, fallback, blocked, warn,
     if (!force && savedRevision === recorder.revision && savedEvents === events()) return
     try {
       // The UI's Top 20 would silently discard other hosts. Persist the entire bounded table.
-      const { now, rate, connections, ...stats } = recorder.snapshot({ top: HOST_LIMIT })
+      const { now, rate, connections, session, sessionStartedAt, ...stats } = recorder.snapshot({ top: HOST_LIMIT })
       atomicWrite(file, `${JSON.stringify({
         version: 1,
         stats: { ...stats, connections: { total: connections.total } },

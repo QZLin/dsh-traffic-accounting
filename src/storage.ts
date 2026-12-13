@@ -1,3 +1,4 @@
+import { normalizeRules } from './exclusions.js'
 import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -45,6 +46,9 @@ export function acquireWriterLock(directory: string) {
 
 export function validateState(data: any) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('invalid state object')
+  if (data.proxy !== undefined && (!data.proxy || typeof data.proxy.enabled !== 'boolean' || typeof data.proxy.upstream !== 'string')) throw new Error('invalid proxy settings')
+  if (data.dailyRetentionDays !== undefined && (!Number.isInteger(data.dailyRetentionDays) || data.dailyRetentionDays < 0)) throw new Error('invalid daily retention')
+  if (data.exclude !== undefined) normalizeRules(data.exclude)
   if (data.mode !== undefined && !['off', 'direct', 'external', 'global'].includes(data.mode)) throw new Error('invalid state mode')
   for (const key of ['upstream', 'selected']) if (data[key] !== undefined && typeof data[key] !== 'string') throw new Error(`invalid state ${key}`)
   for (const key of ['bypass', 'intranetSuffixes']) if (data[key] !== undefined && (!Array.isArray(data[key]) || !data[key].every(item => typeof item === 'string'))) throw new Error(`invalid state ${key}`)

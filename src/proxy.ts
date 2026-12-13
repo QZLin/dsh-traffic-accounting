@@ -1,18 +1,5 @@
-/**
- * The transport and measurement half of dsh-traffic-accounting.
- *
- * One loopback HTTP proxy that every harness request can be pointed at, plus the recorder that
- * turns what flows through it into a report. Routing is decided here — per connection, on the
- * resolved target host — so the same proxy serves every preset: `external` sends public hosts to
- * the Clash upstream and everything else direct, `global` sends everything but loopback upstream.
- *
- * The proxy is deliberately dumb about policy: the host plugin owns the mode, the upstream and the
- * health of that upstream, and hands this module a `route(host, port)` callback. Everything the
- * recorder publishes therefore describes traffic that actually moved, not traffic that was planned:
- * when the upstream is down the route says `direct` and the report says `direct`.
- *
- * @module dsh-traffic-accounting/proxy
- */
+/** Existing byte-stream transport and recorder. Included destinations use the configured
+ * upstream; bypass destinations use native direct transport with no recorder calls. */
 
 import http from 'node:http'
 import https from 'node:https'
@@ -23,8 +10,9 @@ import { openTunnel, type Upstream } from './upstream.js'
 
 export interface Counters { up: number; down: number; req: number }
 export interface Bucket extends Counters { t: number }
-export interface HostCounters extends Counters { host: string; last: number; route: string; mode: string }
+export interface HostCounters extends Counters { host: string; first?: number; last: number; route: string; mode: string }
 export interface StoredStatistics {
+  history?: any
   startedAt: number
   totals: Counters
   connections: { total: number }
@@ -192,8 +180,51 @@ export function parseAuthority(authority: string, fallbackPort = 443) {
  * @param now - clock, injectable for tests.
  * @returns the recorder.
  */
-export function createRecorder(now = () => Date.now()) {
+export function createRecorder(now = () => Date.now(), dailyRetentionDays = 0) {
   let startedAt = now()
+  const sessionStartedAt = now()
+  const sessionTotals = { up: 0, down: 0, req: 0 }
+  const sessionHosts = new Map<string, any>()
+  let historyStartedAt = now()
+  const history = { minute: new Map<number, Bucket>(), hour: new Map<number, Bucket>(), day: new Map<number, Bucket>() }
+  const historicalHosts = new Map<string, any>()
+  const widths = { minute: 60, hour: 3600, day: 86400 }
+  const limits = { minute: 10080, hour: 2160, day: dailyRetentionDays > 0 ? dailyRetentionDays : Infinity }
+  let lastPrunedMinute = -1
+  const pruneHistory = () => {
+    const minute = Math.floor(now() / 60000)
+    if (minute === lastPrunedMinute) return
+    lastPrunedMinute = minute
+    const second = Math.floor(now() / 1000)
+    for (const key of ['minute', 'hour', 'day']) {
+      const table = history[key]
+      const cutoff = Math.floor(second / widths[key]) * widths[key] - (limits[key] - 1) * widths[key]
+      for (const t of table.keys()) if (t < cutoff) table.delete(t)
+    }
+    for (const [key, row] of historicalHosts) if (row.t < second - 90 * 86400) historicalHosts.delete(key)
+    while (historicalHosts.size > 12000) historicalHosts.delete(historicalHosts.keys().next().value)
+  }
+  const aggregate = (host, up, down, req) => {
+    sessionTotals.up += up; sessionTotals.down += down; sessionTotals.req += req
+    const sessionRow = sessionHosts.get(host) ?? { host, up: 0, down: 0, req: 0, first: now(), last: now() }
+    sessionRow.up += up; sessionRow.down += down; sessionRow.req += req; sessionRow.last = now()
+    sessionHosts.set(host, sessionRow)
+    if (sessionHosts.size > HOST_LIMIT) sessionHosts.delete(sessionHosts.keys().next().value)
+    const second = Math.floor(now() / 1000)
+    for (const key of ['minute', 'hour', 'day']) {
+      const t = Math.floor(second / widths[key]) * widths[key]
+      const row = history[key].get(t) ?? { t, up: 0, down: 0, req: 0 }
+      row.up += up; row.down += down; row.req += req
+      history[key].set(t, row)
+    }
+    const t = Math.floor(second / 86400) * 86400
+    const key = `${t}:${host}`
+    const row = historicalHosts.get(key) ?? { t, host, up: 0, down: 0, req: 0, first: now(), last: now() }
+    row.up += up; row.down += down; row.req += req; row.last = now()
+    historicalHosts.set(key, row)
+    while (historicalHosts.size > 12000) historicalHosts.delete(historicalHosts.keys().next().value)
+    pruneHistory()
+  }
   /** @type {{ t: number, up: number, down: number, req: number }[]} */
   const buckets: Bucket[] = []
   /** @type {Map<string, { host: string, up: number, down: number, req: number, last: number, route: string, mode: string }>} */
@@ -248,7 +279,7 @@ export function createRecorder(now = () => Date.now()) {
   const touchHost = (host, route, mode) => {
     let row = hosts.get(host)
     if (row === undefined) {
-      row = { host, up: 0, down: 0, req: 0, last: now(), route, mode }
+      row = { host, up: 0, down: 0, req: 0, first: now(), last: now(), route, mode }
       hosts.set(host, row)
       if (hosts.size > HOST_LIMIT) {
         let oldestKey
@@ -271,6 +302,15 @@ export function createRecorder(now = () => Date.now()) {
   return {
     /** Changes to durable counters; reading the report does not dirty the store. */
     get revision() { return revision },
+    setDailyRetention(days: number) {
+      if (!Number.isInteger(days) || days < 0) throw new Error('invalid daily retention')
+      if (dailyRetentionDays === days) return
+      dailyRetentionDays = days
+      limits.day = days > 0 ? days : Infinity
+      lastPrunedMinute = -1
+      pruneHistory()
+      revision += 1
+    },
     /** Restore a complete report, validating it before changing any in-memory counters. */
     restore(data: StoredStatistics) {
       const validGroups = groups => groups !== null && typeof groups === 'object' && !Array.isArray(groups)
@@ -285,6 +325,18 @@ export function createRecorder(now = () => Date.now()) {
           && typeof row.route === 'string' && typeof row.mode === 'string')) {
         throw new Error('invalid statistics report')
       }
+      if (data.history !== undefined) {
+        if (!validCount(data.history.startedAt) || !['minute', 'hour', 'day', 'hosts'].every(key => Array.isArray(data.history[key]) && data.history[key].every(row => validCounters(row) && validCount(row.t) && (key !== 'hosts' || typeof row.host === 'string' && row.host !== '' && validCount(row.first) && validCount(row.last))))) throw new Error('invalid historical statistics')
+      }
+      historyStartedAt = data.history?.startedAt ?? now()
+      for (const key of ['minute', 'hour', 'day']) {
+        history[key].clear()
+        for (const row of data.history?.[key] ?? []) history[key].set(row.t, { ...row })
+      }
+      historicalHosts.clear()
+      for (const row of data.history?.hosts ?? []) historicalHosts.set(`${row.t}:${row.host}`, { ...row })
+      lastPrunedMinute = -1
+      pruneHistory()
       startedAt = data.startedAt
       for (const key of ['up', 'down', 'req']) totals[key] = data.totals[key]
       connections = data.connections.total
@@ -313,6 +365,7 @@ export function createRecorder(now = () => Date.now()) {
     request(host, route, mode) {
       revision += 1
       const bucket = currentBucket()
+      aggregate(host, 0, 0, 1)
       bucket.req += 1
       totals.req += 1
       modeRow(mode).req += 1
@@ -332,6 +385,7 @@ export function createRecorder(now = () => Date.now()) {
       if (up === 0 && down === 0) return
       revision += 1
       const bucket = currentBucket()
+      aggregate(host, up, down, 0)
       bucket.up += up
       bucket.down += down
       totals.up += up
@@ -363,9 +417,10 @@ export function createRecorder(now = () => Date.now()) {
      */
     snapshot(options: { history?: number; top?: number } = {}) {
       currentBucket()
-      const history = Math.min(options.history ?? BUCKET_LIMIT, BUCKET_LIMIT)
+      pruneHistory()
+      const historyCount = Math.min(options.history ?? BUCKET_LIMIT, BUCKET_LIMIT)
       const top = Math.min(options.top ?? 24, HOST_LIMIT)
-      const recent = buckets.slice(-history)
+      const recent = buckets.slice(-historyCount)
       // The newest bucket is the one still filling; a rate over it would read as a cliff.
       const complete = recent.slice(0, -1)
       const window = complete.slice(-5)
@@ -380,6 +435,9 @@ export function createRecorder(now = () => Date.now()) {
         .map(row => ({ ...row }))
       return {
         startedAt,
+        sessionStartedAt,
+        session: { totals: { ...sessionTotals }, hosts: [...sessionHosts.values()].map(row => ({ ...row })) },
+        history: { startedAt: historyStartedAt, minute: [...history.minute.values()].map(row => ({ ...row })), hour: [...history.hour.values()].map(row => ({ ...row })), day: [...history.day.values()].map(row => ({ ...row })), hosts: [...historicalHosts.values()].map(row => ({ ...row })) },
         now: now(),
         totals: { ...totals },
         rate,
@@ -395,6 +453,11 @@ export function createRecorder(now = () => Date.now()) {
       startedAt = now()
       revision += 1
       buckets.length = 0
+      for (const table of Object.values(history)) table.clear()
+      historicalHosts.clear()
+      sessionHosts.clear()
+      sessionTotals.up = sessionTotals.down = sessionTotals.req = 0
+      historyStartedAt = now()
       hosts.clear()
       totals.up = 0
       totals.down = 0
@@ -506,11 +569,13 @@ function refuse(socket, status, detail) {
  * @param options - recorder, route callback, mode reader, upstream reader and a logger.
  * @returns the unlistened `http.Server`.
  */
+const unmetered = { request(..._args: any[]) {}, traffic(..._args: any[]) {}, connection(..._args: any[]) {} }
+
 export function createProxyServer(options: ProxyOptions) {
   const {
     recorder,
     route,
-    mode = () => 'external',
+    mode = () => 'enabled',
     upstream = () => undefined,
     onUpstreamFailure = () => {},
     log = () => {},
@@ -526,7 +591,10 @@ export function createProxyServer(options: ProxyOptions) {
       refuse(clientSocket, 400, `dsh-traffic-accounting: cannot CONNECT to ${JSON.stringify(req.url ?? '')}`)
       return
     }
-    const chosen = route(host, port)
+    const decision = route(host, port)
+    // A dedicated unmetered branch: no method on the real recorder is called.
+    const recorder = decision === 'bypass' ? unmetered : options.recorder
+    const chosen = decision === 'bypass' ? 'direct' : decision
     const currentMode = mode()
     recorder.request(host, chosen, currentMode)
     recorder.connection(1)
@@ -538,7 +606,7 @@ export function createProxyServer(options: ProxyOptions) {
     }
 
     if (chosen === 'blocked') {
-      refuse(clientSocket, 502, `dsh-traffic-accounting: ${host}:${port} was not sent — this preset fails closed while the upstream is unreachable`)
+      refuse(clientSocket, 502, `dsh-traffic-accounting: ${host}:${port} was not sent — proxy fails closed while the upstream is unreachable`)
       done()
       return
     }
@@ -577,7 +645,7 @@ export function createProxyServer(options: ProxyOptions) {
 
     const up = upstream()
     if (up === undefined) {
-      refuse(clientSocket, 502, 'dsh-traffic-accounting: no upstream is configured for this mode')
+      refuse(clientSocket, 502, 'dsh-traffic-accounting: no upstream is configured')
       done()
       return
     }
@@ -709,7 +777,10 @@ export function createProxyServer(options: ProxyOptions) {
       clientSocket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
       return
     }
-    const chosen = route(host, port)
+    const decision = route(host, port)
+    // A dedicated unmetered branch: no method on the real recorder is called.
+    const recorder = decision === 'bypass' ? unmetered : options.recorder
+    const chosen = decision === 'bypass' ? 'direct' : decision
     const currentMode = mode()
     if (chosen === 'blocked') {
       clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')
@@ -841,7 +912,10 @@ export function createProxyServer(options: ProxyOptions) {
       res.end(`dsh-traffic-accounting: cannot reach ${JSON.stringify(url.host)}\n`)
       return
     }
-    const chosen = route(host, port)
+    const decision = route(host, port)
+    // A dedicated unmetered branch: no method on the real recorder is called.
+    const recorder = decision === 'bypass' ? unmetered : options.recorder
+    const chosen = decision === 'bypass' ? 'direct' : decision
     const currentMode = mode()
     recorder.request(host, chosen, currentMode)
     recorder.connection(1)
@@ -854,7 +928,7 @@ export function createProxyServer(options: ProxyOptions) {
 
     if (chosen === 'blocked') {
       res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' })
-      res.end(`dsh-traffic-accounting: ${host}:${port} was not sent — this preset fails closed while the upstream is unreachable\n`)
+      res.end(`dsh-traffic-accounting: ${host}:${port} was not sent — proxy fails closed while the upstream is unreachable\n`)
       done()
       return
     }
@@ -872,7 +946,7 @@ export function createProxyServer(options: ProxyOptions) {
     const up = chosen === 'direct' ? undefined : upstream()
     if (chosen === 'upstream' && up === undefined) {
       res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' })
-      res.end('dsh-traffic-accounting: no upstream is configured for this mode\n')
+      res.end('dsh-traffic-accounting: no upstream is configured\n')
       done()
       return
     }
