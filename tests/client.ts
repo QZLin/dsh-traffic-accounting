@@ -174,7 +174,8 @@ try {
   assert.ok(analyticsMarkup.includes('25.0%'))
   assert.match(analyticsMarkup, /value="all" selected=""/)
   assert.match(analyticsMarkup, /aria-sort="descending"/)
-  assert.match(analyticsMarkup, /Domain transfer details/)
+  assert.ok(!analyticsMarkup.includes('Domain transfer details'))
+  assert.ok(!analyticsMarkup.includes('CONNECT is one tunnel transaction; encrypted request details are unavailable.'))
   assert.match(analyticsMarkup, /Upstream/)
   assert.match(analyticsMarkup, /No measured buckets for this range/)
   assert.ok(!analyticsMarkup.includes('<nav>'), 'settings are a group rather than tabs')
@@ -189,7 +190,7 @@ try {
   hookIndex = 0
   const chineseMarkup = renderToStaticMarkup(React.createElement(loadedPanel))
   assert.match(chineseMarkup, /分域名流量统计/)
-  assert.match(chineseMarkup, /域名流量明细/)
+  assert.ok(!chineseMarkup.includes('域名流量明细'))
   assert.match(chineseMarkup, /范围总流量/)
 
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { language: 'en' } })
@@ -229,6 +230,14 @@ try {
   const tableTree = selectedTable.type(selectedTable.props)
   const domainDetails = nodes(tableTree).filter(node => node.type === 'details')
   assert.deepEqual(domainDetails.map(node => node.props.open), [true, false])
+  for (const details of domainDetails) {
+    const content = details.props.children[1]
+    assert.equal(content.type, 'div')
+    assert.equal(content.props.style.height, 24)
+    assert.equal(content.props.style.whiteSpace, 'nowrap')
+    assert.equal(typeof content.props.children, 'string', 'expanded domain contains only one text line')
+    assert.match(content.props.children, /shared chart above/)
+  }
   assert.equal(nodes(tableTree).filter(node => node.props?.host).length, 0, 'no row contains its own trend chart')
   domainDetails[1].props.onToggle({ currentTarget: { open: true } })
   assert.equal(updates.at(-1).next('alpha.example.com'), 'beta.example.com')

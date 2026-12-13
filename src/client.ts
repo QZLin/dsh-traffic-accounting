@@ -123,7 +123,7 @@ window.__ModuleLoader__.load({
       const head = { fontSize: 11, color: C.text3, padding: '8px 10px', textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 500 }
       const cell = { fontSize: 12, padding: '6px', borderTop: '1px solid ' + C.border, textAlign: 'right', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }
       return h('div', { style: { overflowX: 'auto' } }, h('table', { style: { width: '100%', borderCollapse: 'collapse' } },
-        h('caption', { style: { textAlign: 'left', fontSize: 11, color: C.text3, paddingBottom: 8 } }, text('Exact destination domains / IPs · select a domain to view details', '按实际目标域名 / IP 统计 · 展开域名查看详情')),
+        h('caption', { style: { textAlign: 'left', fontSize: 11, color: C.text3, paddingBottom: 8 } }, text('Exact destination domains / IPs · expand a domain to show its trend above', '按实际目标域名 / IP 统计 · 展开域名在上方显示趋势')),
         h('thead', null, h('tr', null,
           h('th', { scope: 'col', style: { ...head, textAlign: 'left' } }, text('Domain / IP', '域名 / IP')),
           ...[['downloadBytes', text('Download', '下行')], ['uploadBytes', text('Upload', '上行')], ['totalBytes', text('Total traffic', '总流量')]].map(([key, label]) => h('th', { key, scope: 'col', 'aria-sort': props.sortBy === key ? 'descending' : 'none', style: head }, h('button', { type: 'button', onClick: () => props.onSort(key), style: { background: 'transparent', border: 0, color: props.sortBy === key ? C.brand : C.text3, cursor: 'pointer', padding: 0 } }, label + (props.sortBy === key ? ' ↓' : '')))),
@@ -133,12 +133,7 @@ window.__ModuleLoader__.load({
           return h('tr', { key: host.host },
             h('td', { style: { ...cell, textAlign: 'left', minWidth: 180, whiteSpace: 'normal' } },
               h('details', {open:props.expandedHost===host.host,onToggle:event=>props.onExpand(host.host,event.currentTarget.open)}, h('summary', { style: { cursor: 'pointer', color: C.text, overflowWrap: 'anywhere' } }, host.host),
-                h('div', { style: { ...section, marginTop: 6, minWidth: 200 } },
-                  h('div', null, (host.routes ?? []).map(r => h('p', { key: r.route }, routeLabel(r.route) + ': ↓ ' + bytes(r.downloadBytes) + ' ↑ ' + bytes(r.uploadBytes) + ' · ' + r.transactions))),
-                  h('div', { style: cardTitle }, text('Domain transfer details', '域名流量明细')),
-                  h(SplitBar, { rows: [{ label: text('Download', '下行'), value: host.downloadBytes, color: C.down }, { label: text('Upload', '上行'), value: host.uploadBytes, color: C.up }] }),
-                  h('p', { style: { color: C.text3, fontSize: 11 } }, text('Share of accounted traffic in selected range: ', '占所选范围已计量流量：') + share.toFixed(1) + '%'),
-                  h('p', { style: { color: C.text3, fontSize: 11, whiteSpace: 'normal' } }, text('CONNECT is one tunnel transaction; encrypted request details are unavailable.', 'CONNECT 按一个隧道事务计数，无法获取其中加密请求的明细。'))))),
+                h('div', { style: { height:24,lineHeight:'24px',whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis',fontSize:11,color:C.text3 } }, text('Trend shown in the shared chart above.', '趋势已显示在上方共用图表中。')))),
             h('td', { style: { ...cell, color: C.down } }, bytes(host.downloadBytes)),
             h('td', { style: { ...cell, color: C.up } }, bytes(host.uploadBytes)),
             h('td', { style: cell }, bytes(host.totalBytes)),
