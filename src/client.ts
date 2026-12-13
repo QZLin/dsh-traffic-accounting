@@ -34,14 +34,159 @@ window.__ModuleLoader__.load({
       while (n >= 1024 && unit < 4) { n /= 1024; unit++ }
       return n.toFixed(unit ? 2 : 0) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][unit]
     }
-    const section = { padding: 16, border: '1px solid var(--dsw-alias-border-l2, #8884)', borderRadius: 8, marginBottom: 16 }
+    const C = {
+      text: 'var(--dsw-alias-label-primary, #e6e6e6)',
+      text2: 'var(--dsw-alias-label-secondary, #a8a8a8)',
+      text3: 'var(--dsw-alias-label-tertiary, #7a7a7a)',
+      border: 'var(--dsw-alias-border-l2, #2f2f2f)',
+      bg: 'var(--dsw-alias-bg-base, transparent)',
+      card: 'var(--dsw-alias-bg-layer-1, rgba(255,255,255,0.03))',
+      card2: 'var(--dsw-alias-bg-layer-2, rgba(255,255,255,0.06))',
+      brand: 'var(--dsw-alias-state-business-primary, #4f8cff)',
+      up: 'var(--dsw-alias-state-warn-primary, #f0a92b)',
+      down: 'var(--dsw-alias-state-success-primary, #35c78a)',
+      bad: 'var(--dsw-alias-state-error-primary, #ef5b5b)',
+    }
+    const section = { padding: '14px 16px', border: '1px solid ' + C.border, borderRadius: 10, background: C.card }
+    const cardTitle = { fontSize: 12, fontWeight: 600, color: C.text2, margin: '0 0 12px' }
+    const inputStyle = { background: C.card2, color: C.text, border: '1px solid ' + C.border, borderRadius: 6, padding: '6px 9px', fontSize: 12 }
+    const timestamp = value => value ? new Date(value).toLocaleString() : '—'
+    const routeLabel = route => route === 'upstream' ? text('Upstream', '上游代理') : route === 'direct' ? text('Direct (historical)', '历史直连') : route === 'blocked' ? text('Failed closed', '失败关闭') : route || '—'
+    function Stat(props) {
+      return h('div', { style: { ...section, flex: '1 1 150px', minWidth: 140 } },
+        h('div', { style: { fontSize: 11, color: C.text3, marginBottom: 6 } }, props.label),
+        h('div', { style: { fontSize: 22, fontWeight: 600, fontVariantNumeric: 'tabular-nums', color: props.color || C.text } }, props.value),
+        props.hint && h('div', { style: { fontSize: 11, color: C.text3, marginTop: 6 } }, props.hint))
+    }
+    function Pill(props) {
+      const color = props.bad ? C.bad : props.accent ? C.brand : C.text3
+      return h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, padding: '4px 9px', borderRadius: 999, border: '1px solid ' + color, color, background: C.card } },
+        h('span', { style: { width: 6, height: 6, borderRadius: 3, background: color } }), props.children)
+    }
+    function SplitBar(props) {
+      const rows = props.rows || []
+      const total = props.total ?? rows.reduce((sum, row) => sum + row.value, 0)
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } }, rows.map(row => {
+        const share = total > 0 ? row.value / total : 0
+        return h('div', { key: row.label },
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 12, marginBottom: 5 } },
+            h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: row.label }, row.label),
+            h('span', { style: { color: C.text2, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' } }, bytes(row.value) + ' · ' + (share * 100).toFixed(1) + '%')),
+          h('div', { style: { height: 6, borderRadius: 3, background: C.card2, overflow: 'hidden' } },
+            h('div', { style: { width: Math.min(100, share * 100) + '%', height: '100%', background: row.color || C.brand } })))
+      }))
+    }
+    function Sparkline(props) {
+      const buckets = props.buckets || []
+      if (!buckets.length) return h('p', { style: { fontSize: 12, color: C.text3 } }, text('No measured buckets for this range.', '该范围没有已记录的时间桶。'))
+      const measuredPeak = Math.max(0, ...buckets.map(row => Math.max(row.up, row.down)))
+      const peak = Math.max(1, measuredPeak)
+      const first = buckets[0].t, last = buckets[buckets.length - 1].t
+      const x = t => 64 + (last === first ? 0.5 : (t - first) / (last - first)) * 524
+      const y = value => 128 - value / peak * 108
+      // Historical gaps remain gaps; no zero buckets or even spacing are invented.
+      const groups = []
+      for (const row of buckets) {
+        const group = groups[groups.length - 1]
+        if (!group || row.t - group[group.length - 1].t > props.bucketSeconds) groups.push([row])
+        else group.push(row)
+      }
+      const axisTime = t => new Date(t * 1000).toLocaleString(undefined, props.bucketSeconds >= 86400 ? { month: 'short', day: 'numeric' } : { hour: '2-digit', minute: '2-digit', ...(props.bucketSeconds === 1 ? { second: '2-digit' } : {}) })
+      return h('div', null,
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, fontSize: 11, color: C.text3, marginBottom: 8 } },
+          h('span', null, text('Measured bytes per bucket', '每个时间桶的实测字节数')),
+          h('span', null, h('span', { style: { color: C.down } }, '■ ' + text('Download', '下行')), h('span', { style: { color: C.up, marginLeft: 12 } }, '■ ' + text('Upload', '上行')), h('span', { style: { marginLeft: 12 } }, text('Peak ', '峰值 ') + bytes(measuredPeak) + (props.bucketSeconds === 1 ? '/s' : '/' + text('bucket', '桶'))))),
+        h('svg', { viewBox: '0 0 600 156', role: 'img', 'aria-label': props.label, style: { width: '100%', height: props.compact ? 140 : 210, display: 'block' } },
+          [0, 0.5, 1].map(ratio => h('g', { key: ratio }, h('line', { x1: 64, y1: y(peak * ratio), x2: 588, y2: y(peak * ratio), stroke: C.border, strokeWidth: 1, strokeDasharray: ratio ? '3 4' : undefined }), h('text', { x: 56, y: y(peak * ratio) + 3, fill: C.text3, fontSize: 9, textAnchor: 'end' }, bytes(peak * ratio)))),
+          groups.map((group, i) => h('g', { key: i },
+            h('polygon', { points: `${x(group[0].t)},128 ` + group.map(row => `${x(row.t)},${y(row.down)}`).join(' ') + ` ${x(group[group.length - 1].t)},128`, fill: C.down, opacity: 0.12 }),
+            ['down', 'up'].map(key => group.length === 1 ? h('circle', { key, cx: x(group[0].t), cy: y(group[0][key]), r: 2, fill: key === 'down' ? C.down : C.up }) : h('polyline', { key, points: group.map(row => `${x(row.t)},${y(row[key])}`).join(' '), fill: 'none', stroke: key === 'down' ? C.down : C.up, strokeWidth: 1.5, vectorEffect: 'non-scaling-stroke' })))),
+          h('text', { x: 64, y: 149, fill: C.text3, fontSize: 9 }, axisTime(first)),
+          h('text', { x: 588, y: 149, fill: C.text3, fontSize: 9, textAnchor: 'end' }, axisTime(last))),
+      )
+    }
+    function HostTable(props) {
+      const hosts = props.hosts || []
+      if (!hosts.length) return h('p', { style: { color: C.text3, fontSize: 12 } }, props.search ? text('No matching domains.', '没有匹配的域名。') : text('No domain measurements in this range. Choose All time to see retained cumulative data.', '该范围暂无域名统计。选择“全部累计”可查看保留的累计数据。'))
+      const head = { fontSize: 11, color: C.text3, padding: '8px 10px', textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 500 }
+      const cell = { fontSize: 12, padding: '10px', borderTop: '1px solid ' + C.border, textAlign: 'right', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }
+      return h('div', { style: { overflowX: 'auto' } }, h('table', { style: { width: '100%', borderCollapse: 'collapse' } },
+        h('caption', { style: { textAlign: 'left', fontSize: 11, color: C.text3, paddingBottom: 8 } }, text('Exact destination domains / IPs · select a domain to view details', '按实际目标域名 / IP 统计 · 展开域名查看详情')),
+        h('thead', null, h('tr', null,
+          h('th', { scope: 'col', style: { ...head, textAlign: 'left' } }, text('Domain / IP', '域名 / IP')),
+          ...[['downloadBytes', text('Download', '下行')], ['uploadBytes', text('Upload', '上行')], ['totalBytes', text('Total traffic', '总流量')]].map(([key, label]) => h('th', { key, scope: 'col', 'aria-sort': props.sortBy === key ? 'descending' : 'none', style: head }, h('button', { type: 'button', onClick: () => props.onSort(key), style: { background: 'transparent', border: 0, color: props.sortBy === key ? C.brand : C.text3, cursor: 'pointer', padding: 0 } }, label + (props.sortBy === key ? ' ↓' : '')))),
+          ...[text('Share', '流量占比'), text('Transactions / tunnels', '事务 / 隧道'), text('Last route', '最近路由'), text('First seen', '首次出现'), text('Last seen', '最近活动')].map(label => h('th', { key: label, scope: 'col', style: head }, label)))),
+        h('tbody', null, hosts.map(host => {
+          const share = props.total > 0 ? host.totalBytes / props.total * 100 : 0
+          return h('tr', { key: host.host },
+            h('td', { style: { ...cell, textAlign: 'left', minWidth: 180, whiteSpace: 'normal' } },
+              h('details', null, h('summary', { style: { cursor: 'pointer', color: C.text, overflowWrap: 'anywhere' } }, host.host),
+                h('div', { style: { ...section, marginTop: 10, minWidth: 200 } },
+                  h('div', { style: cardTitle }, text('Domain transfer details', '域名流量明细')),
+                  h(SplitBar, { rows: [{ label: text('Download', '下行'), value: host.downloadBytes, color: C.down }, { label: text('Upload', '上行'), value: host.uploadBytes, color: C.up }] }),
+                  h('p', { style: { color: C.text3, fontSize: 11 } }, text('Share of accounted traffic in selected range: ', '占所选范围已计量流量：') + share.toFixed(1) + '%'),
+                  h('p', { style: { color: C.text3, fontSize: 11, whiteSpace: 'normal' } }, text('CONNECT is one tunnel transaction; encrypted request details are unavailable.', 'CONNECT 按一个隧道事务计数，无法获取其中加密请求的明细。'))))),
+            h('td', { style: { ...cell, color: C.down } }, bytes(host.downloadBytes)),
+            h('td', { style: { ...cell, color: C.up } }, bytes(host.uploadBytes)),
+            h('td', { style: cell }, bytes(host.totalBytes)),
+            h('td', { style: cell }, h('span', null, share.toFixed(1) + '%'), h('div', { style: { background: C.card2, height: 3, marginTop: 5, borderRadius: 2 } }, h('div', { style: { width: Math.min(100, share) + '%', background: C.brand, height: '100%' } }))),
+            h('td', { style: cell }, String(host.transactions)),
+            h('td', { style: cell }, h('span', { style: { fontSize: 10, padding: '2px 6px', borderRadius: 999, border: '1px solid ' + (host.lastRoute === 'upstream' ? C.brand : C.border), color: host.lastRoute === 'upstream' ? C.brand : C.text3 } }, routeLabel(host.lastRoute))),
+            h('td', { style: { ...cell, color: C.text3, fontSize: 11 } }, timestamp(host.firstSeen)),
+            h('td', { style: { ...cell, color: C.text3, fontSize: 11 } }, timestamp(host.lastSeen)))
+        }))))
+    }
+    function TrafficAnalytics(props) {
+      const { view, report } = props
+      const stats = view.stats, totals = stats.totals
+      const hostRows = report?.hosts ?? []
+      const selected = report?.totals
+      return h('section', { 'aria-label': text('Traffic analytics', '流量统计'), style: { display: 'flex', flexDirection: 'column', gap: 14 } },
+        h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', alignItems: 'center' } },
+          h('div', null, h('h2', { style: { fontSize: 17, margin: 0 } }, text('Traffic analytics', '流量统计')), h('p', { style: { color: C.text3, fontSize: 11, margin: '5px 0 0' } }, text('Persistent byte accounting · since ', '持久化字节统计 · 开始于 ') + timestamp(stats.startedAt))),
+          h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } }, h(Pill, { accent: view.proxy.enabled }, view.proxy.enabled ? text('Proxy enabled', '代理已启用') : text('Proxy disabled', '代理已禁用')), h(Pill, { accent: view.health.ok, bad: !view.health.ok }, view.health.ok ? text('Upstream reachable', '上游可达') : text('Upstream not verified', '上游未确认可达')))),
+        h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap' } },
+          h(Stat, { label: text('Cumulative total', '累计总流量'), value: bytes(totals.up + totals.down), hint: text('Retained across restarts, since last reset', '自上次清零起 · 重启保留') }),
+          h(Stat, { label: text('Cumulative download', '累计下行'), value: bytes(totals.down), color: C.down, hint: text('Measured destination → DSH', '实测目标 → DSH') }),
+          h(Stat, { label: text('Cumulative upload', '累计上行'), value: bytes(totals.up), color: C.up, hint: totals.req + ' ' + text('proxy transactions / tunnels', '个代理事务 / 隧道') }),
+          h(Stat, { label: text('Live download', '实时下行'), value: bytes(stats.rate.down) + '/s', color: C.down, hint: text('Recent completed 5-second mean', '最近完整秒桶均值（最多5秒）') }),
+          h(Stat, { label: text('Live upload', '实时上行'), value: bytes(stats.rate.up) + '/s', color: C.up, hint: text('Recent completed 5-second mean', '最近完整秒桶均值（最多5秒）') }),
+          h(Stat, { label: text('Active connections', '活动连接'), value: String(stats.connections.live), hint: text('Cumulative ', '累计 ') + stats.connections.total + ' ' + text('connections', '条连接') })),
+        h('div', { style: section }, h('h3', { style: cardTitle }, text('Recent 180 seconds throughput', '最近 180 秒吞吐')),
+          h(Sparkline, { buckets: stats.buckets, bucketSeconds: 1, compact: true, label: text('Recent upload and download throughput', '最近上传下载吞吐曲线') })),
+        h('div', { style: section },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', justifyContent: 'space-between' } }, h('h3', { style: cardTitle }, text('Traffic history', '历史流量趋势')), h('div', null, props.rangeControl, props.resolutionControl)),
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 18, marginBottom: 12, fontSize: 12, color: C.text2 } },
+            h('span', null, text('Range total ', '范围总量 ') + bytes(selected?.totalBytes)), h('span', { style: { color: C.down } }, '↓ ' + bytes(selected?.downloadBytes)), h('span', { style: { color: C.up } }, '↑ ' + bytes(selected?.uploadBytes)), h('span', null, (selected?.transactions ?? 0) + ' ' + text('transactions / tunnels', '个事务 / 隧道'))),
+          h(Sparkline, { buckets: report?.trends ?? [], bucketSeconds: { second: 1, minute: 60, hour: 3600, day: 86400 }[props.resolution], label: text('Historical upload and download bytes', '历史上传下载字节曲线') }),
+          h('p', { style: { fontSize: 11, color: C.text3, marginBottom: 0 } }, text('Legacy cumulative totals remain available under All time; unavailable history is not reconstructed.', '旧累计统计可在“全部累计”查看；缺失的历史曲线不会从累计值推算。'))),
+        h('div', { style: section },
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 12 } },
+            h('h3', { style: { ...cardTitle, marginBottom: 0 } }, text('Per-domain traffic statistics', '分域名流量统计') + ' · ' + (report?.hostCount ?? 0)), h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } }, props.searchControl, props.sortControl)),
+          h(HostTable, { hosts: hostRows, search: props.search, sortBy: props.sortBy, onSort: props.onSort, total: selected?.totalBytes ?? 0 }),
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginTop: 12 } },
+            h('span', { style: { fontSize: 11, color: C.text3 } }, hostRows.length ? `${props.offset + 1}–${props.offset + hostRows.length} / ${report.hostCount}` : '0 / 0'), h('div', null, props.previous, props.next)),
+          h('p', { style: { fontSize: 11, color: C.text3, lineHeight: 1.6, marginBottom: 0 } }, text('Domain totals use the selected time range. Share uses all accounted traffic in that range, even while searching or paginating. Last route is available for cumulative records and is not a breakdown of lifetime bytes.', '域名流量与时间范围联动。占比以该范围全部已计量流量为基准，搜索和分页不会改变分母。累计记录显示最近一次路由，不能代表全部历史字节的路由分布。'))),
+        h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap' } },
+          h('div', { style: { ...section, flex: '1 1 260px' } }, h('h3', { style: cardTitle }, text('Upload / download distribution', '上传 / 下载分布')), h(SplitBar, { rows: [{ label: text('Cumulative download', '累计下行'), value: totals.down, color: C.down }, { label: text('Cumulative upload', '累计上行'), value: totals.up, color: C.up }] })),
+          h('div', { style: { ...section, flex: '1 1 300px' } }, h('h3', { style: cardTitle }, text('Measured route distribution', '已计量路由分布')), h(SplitBar, { rows: Object.entries(stats.byRoute).map(([route, row]: [string, any]) => ({ label: routeLabel(route), value: row.up + row.down, color: route === 'upstream' ? C.brand : route === 'blocked' ? C.bad : C.down })) }), h('p', { style: { fontSize: 11, color: C.text3, marginBottom: 0 } }, text('Includes retained historical routes. Excluded traffic does not enter this distribution.', '包含升级前保留的历史路由。排除流量不进入此分布。')))),
+        h('div', { style: section }, h('h3', { style: cardTitle }, text('Route and connection details', '路由与连接明细')),
+          h('div', { style: { overflowX: 'auto' } }, h('table', { style: { width: '100%', borderCollapse: 'collapse', textAlign: 'right', fontSize: 12 } },
+            h('thead', null, h('tr', null, [text('Route', '路由'), text('Download', '下行'), text('Upload', '上行'), text('Total', '总流量'), text('Transactions / tunnels', '事务 / 隧道')].map(label => h('th', { key: label, style: { color: C.text3, padding: 8, fontWeight: 500 } }, label)))),
+            h('tbody', null, Object.entries(stats.byRoute).map(([route, row]: [string, any]) => h('tr', { key: route }, [routeLabel(route), bytes(row.down), bytes(row.up), bytes(row.up + row.down), row.req].map((value, i) => h('td', { key: i, style: { borderTop: '1px solid ' + C.border, padding: 8, fontVariantNumeric: 'tabular-nums', color: i === 1 ? C.down : i === 2 ? C.up : C.text2 } }, value))))))),
+          h('p', { style: { fontSize: 12, color: C.text2 } }, text('Active connections: ', '活动连接：') + stats.connections.live + ' · ' + text('Cumulative connections: ', '累计连接：') + stats.connections.total + ' · ' + text('Proxy transactions / tunnels: ', '代理事务 / 隧道：') + totals.req)),
+        h('div', { style: { ...section, fontSize: 11, color: C.text3, lineHeight: 1.7 } },
+          h('p', { style: { marginTop: 0 } }, text('Only included traffic passing through the local proxy is measured. Excluded traffic and clients outside coverage are unmeasured. HTTP counts body bytes; CONNECT counts stream bytes and one tunnel transaction, without decrypting individual HTTP requests.', '仅统计经过本地代理的未排除流量。排除流量与覆盖外的客户端不计量。HTTP 统计正文；CONNECT 统计字节流并按一个隧道事务计数，不解密单独的 HTTP 请求。')),
+          h('details', null, h('summary', { style: { cursor: 'pointer' } }, text('Storage coverage and limitations', '存储覆盖范围与限制')), h('p', null, report?.coverage.limitations)),
+          props.reset))
+    }
     function TrafficPanel() {
       const [view, setView] = React.useState(null)
       const [draft, setDraft] = React.useState(null)
       const [error, setError] = React.useState('')
       const [busy, setBusy] = React.useState(false)
-      const [range, setRange] = React.useState('today')
-      const [resolution, setResolution] = React.useState('minute')
+      const [range, setRange] = React.useState('all')
+      const [resolution, setResolution] = React.useState('day')
       const [sortBy, setSort] = React.useState('totalBytes')
       const [search, setSearch] = React.useState('')
       const [offset, setOffset] = React.useState(0)
@@ -83,50 +228,30 @@ window.__ModuleLoader__.load({
         catch (e) { setError(e.message) } finally { setBusy(false) }
       }
       if (!view || !draft) return h('div', { style: section }, error || text('Loading traffic statistics…', '正在加载流量统计…'))
-      const button = (label, onClick, disabled = busy) => h('button', { type: 'button', onClick, disabled, style: { margin: 4, padding: '6px 12px' } }, label)
-      const select = (value, onChange, options) => h('select', { value, onChange: event => onChange(event.target.value), style: { margin: 4 } }, options.map(([key, label]) => h('option', { key, value: key }, label)))
-      const cards = [
-        [text('Download', '累计下载'), bytes(view.stats.totals.down)],
-        [text('Upload', '累计上传'), bytes(view.stats.totals.up)],
-        [text('Total', '总流量'), bytes(view.stats.totals.up + view.stats.totals.down)],
-        [text('Download speed', '下载速度'), bytes(view.stats.rate.down) + '/s'],
-        [text('Upload speed', '上传速度'), bytes(view.stats.rate.up) + '/s'],
-      ]
-      const trends = report?.trends ?? []
-      const max = Math.max(1, ...trends.map(row => Math.max(row.up, row.down)))
-      const points = key => trends.map((row, i) => `${i * 600 / Math.max(1, trends.length - 1)},${100 - row[key] * 95 / max}`).join(' ')
-      return h('div', { style: { padding: 16, maxWidth: 1200, margin: 'auto', color: 'inherit' } },
+      const button = (label, onClick, disabled = busy) => h('button', { type: 'button', onClick, disabled, style: { ...inputStyle, margin: 4, cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.5 : 1 } }, label)
+      const select = (value, onChange, options) => h('select', { value, onChange: event => onChange(event.target.value), 'aria-label': options[0][0] === 'session' ? text('Time range', '时间范围') : options[0][0] === 'second' ? text('Bucket resolution', '时间粒度') : text('Sort domains by', '域名排序'), style: { ...inputStyle, margin: 4 } }, options.map(([key, label]) => h('option', { key, value: key }, label)))
+      return h('div', { style: { height: '100%', overflowY: 'auto', boxSizing: 'border-box', padding: '20px 24px 32px', color: C.text, background: C.bg, fontFamily: 'var(--dsw-font-family, system-ui)', display: 'flex', flexDirection: 'column', gap: 18 } },
         error && h('p', { role: 'alert', style: { color: '#e65b5b' } }, error),
         h('section', { style: section },
           h('h2', null, text('Proxy', '代理')),
           h('label', null, h('input', { type: 'checkbox', role: 'switch', checked: draft.proxy.enabled, onChange: event => setDraft({ ...draft, proxy: { ...draft.proxy, enabled: event.target.checked } }) }), text(' Enable proxy', ' 启用代理')),
-          h('label', { style: { display: 'block', marginTop: 8 } }, text('Upstream proxy address', '上游代理地址'), h('input', { type: 'text', value: draft.proxy.upstream, placeholder: 'socks5h://127.0.0.1:1080', onChange: event => setDraft({ ...draft, proxy: { ...draft.proxy, upstream: event.target.value } }), style: { width: '100%', boxSizing: 'border-box', marginTop: 4 } })),
-          h('details', null, h('summary', null, text('Exclusion rules', '排除规则')), h('textarea', { 'aria-label': text('Exclusion rules, one per line', '排除规则，每行一条'), value: draft.exclude, rows: 6, onChange: event => setDraft({ ...draft, exclude: event.target.value }), style: { width: '100%', boxSizing: 'border-box' } }), h('p', null, text('Excluded destinations connect directly without accounting. CIDRs match IP literals only; no extra DNS lookup.', '排除目标直连且不计数。CIDR 仅匹配 IP 字面量，不额外查询 DNS。'))),
+          h('label', { style: { display: 'block', marginTop: 8 } }, text('Upstream proxy address', '上游代理地址'), h('input', { type: 'text', value: draft.proxy.upstream, placeholder: 'socks5h://127.0.0.1:1080', onChange: event => setDraft({ ...draft, proxy: { ...draft.proxy, upstream: event.target.value } }), style: { ...inputStyle, width: '100%', boxSizing: 'border-box', marginTop: 4 } })),
+          h('details', null, h('summary', null, text('Exclusion rules', '排除规则')), h('textarea', { 'aria-label': text('Exclusion rules, one per line', '排除规则，每行一条'), value: draft.exclude, rows: 6, onChange: event => setDraft({ ...draft, exclude: event.target.value }), style: { ...inputStyle, width: '100%', boxSizing: 'border-box' } }), h('p', null, text('Excluded destinations connect directly without accounting. CIDRs match IP literals only; no extra DNS lookup.', '排除目标直连且不计数。CIDR 仅匹配 IP 字面量，不额外查询 DNS。'))),
           button(text('Apply / Save', '应用 / 保存'), () => void run('config', { proxy: draft.proxy, exclude: draft.exclude.split('\n').map(value => value.trim()).filter(Boolean) })),
           button(text('Test saved connection', '测试已保存连接'), () => void run('probe', {})),
           h('p', { role: 'status' }, (view.proxy.enabled ? text('Enabled', '已启用') : text('Disabled', '已禁用')) + ' · ' + (view.health.ok ? text('Upstream reachable', '上游可达') : view.health.error) + ' · ' + text('TCP health check; authentication is verified by transfers.', 'TCP 健康检查；认证由实际传输验证。')),
         ),
-        h('section', { style: section }, h('h2', null, text('Traffic', '流量')),
-          h('div', { style: { display: 'flex', gap: 16, flexWrap: 'wrap' } }, cards.map(([label, value]) => h('div', { key: label, style: { flex: '1 1 140px' } }, h('small', null, label), h('div', { style: { fontSize: 24 } }, value)))),
-          h('p', null, text('Statistics start: ', '统计开始：') + new Date(view.stats.startedAt).toLocaleString()),
-          select(range, value => { setRange(value); setOffset(0) }, [['session', text('Session', '本次会话')], ['today', text('Today', '今天')], ['7d', text('Last 7 days', '最近7天')], ['30d', text('Last 30 days', '最近30天')], ['all', text('All time', '全部')]]),
-          select(resolution, setResolution, [['second', text('Seconds (3 minutes)', '秒（3分钟）')], ['minute', text('Minutes (7 days)', '分钟（7天）')], ['hour', text('Hours (90 days)', '小时（90天）')], ['day', text('Days', '天')]]),
-          h('p', null, text('Selected range: ', '所选范围：') + bytes(report?.totals.totalBytes)),
-          trends.length ? h('svg', { viewBox: '0 0 600 110', role: 'img', 'aria-label': text('Upload and download bytes per bucket', '每个时间桶的上传下载字节数'), style: { width: '100%', maxHeight: 220 } }, h('polyline', { points: points('down'), stroke: '#35c78a', fill: 'none', strokeWidth: 2 }), h('polyline', { points: points('up'), stroke: '#f0a92b', fill: 'none', strokeWidth: 2 })) : h('p', null, text('No recorded buckets for this range.', '该范围没有已记录的时间桶。')),
-          trends.length > 0 && h('p', null, new Date(trends[0].t * 1000).toLocaleString() + ' — ' + new Date(trends[trends.length - 1].t * 1000).toLocaleString() + ' · ↓ green / ↑ amber · ' + bytes(max) + '/bucket'),
-          h('h3', null, text('Destination hosts', '目标主机')),
-          h('input', { placeholder: text('Search hosts', '搜索主机'), 'aria-label': text('Search hosts', '搜索主机'), value: search, onChange: event => { setSearch(event.target.value); setOffset(0) } }),
-          select(sortBy, value => { setSort(value); setOffset(0) }, [['totalBytes', text('Total', '总量')], ['downloadBytes', text('Download', '下载')], ['uploadBytes', text('Upload', '上传')]]),
-          h('div', { style: { overflowX: 'auto' } }, h('table', { style: { width: '100%', textAlign: 'left' } },
-            h('thead', null, h('tr', null, [text('Host', '主机'), '↓', '↑', text('Total', '总量'), text('Transactions', '事务'), text('First seen', '首次出现'), text('Last seen', '最后出现')].map(label => h('th', { key: label }, label)))),
-            h('tbody', null, (report?.hosts ?? []).map(row => h('tr', { key: row.host }, [row.host, bytes(row.downloadBytes), bytes(row.uploadBytes), bytes(row.totalBytes), row.transactions, row.firstSeen ? new Date(row.firstSeen).toLocaleString() : '—', new Date(row.lastSeen).toLocaleString()].map((value, i) => h('td', { key: i }, value))))))),
-          button(text('Previous', '上一页'), () => setOffset(Math.max(0, offset - 20)), offset === 0),
-          button(text('Next', '下一页'), () => setOffset(offset + 20), offset + 20 >= (report?.hostCount ?? 0)),
-          h('details', null, h('summary', null, text('Measured route and connection details', '已测量路由与连接详情')), h('pre', { style: { whiteSpace: 'pre-wrap' } }, JSON.stringify({ connections: view.stats.connections, routes: view.stats.byRoute }, null, 2))),
-          h('p', null, text('Only included traffic passing through the proxy is measured. Excluded traffic and clients outside proxy coverage are unmeasured. CONNECT is one proxy transaction, not individual encrypted HTTP requests.', '仅计量经过代理的未排除流量。排除流量及代理覆盖外的客户端不计量。CONNECT 是一个代理事务，无法识别其中单独的加密 HTTP 请求。')),
-          h('small', null, report?.coverage.limitations),
-          button(text('Reset statistics', '重置统计'), () => { if (window.confirm(text('Permanently reset all traffic statistics and history?', '永久重置全部流量统计和历史？'))) void run('reset', {}) }),
-        ),
+        h(TrafficAnalytics, {
+          view, report, resolution, sortBy, search, offset,
+          rangeControl: select(range, value => { setRange(value); setResolution(value === 'session' ? 'second' : value === 'today' ? 'minute' : value === 'all' ? 'day' : 'hour'); setOffset(0) }, [['session', text('Session', '本次会话')], ['today', text('Today', '今天')], ['7d', text('Last 7 days', '最近7天')], ['30d', text('Last 30 days', '最近30天')], ['all', text('All time', '全部累计')]]),
+          resolutionControl: select(resolution, setResolution, [['second', text('Seconds (3 minutes)', '秒（3分钟）')], ['minute', text('Minutes (7 days)', '分钟（7天）')], ['hour', text('Hours (90 days)', '小时（90天）')], ['day', text('Days', '天')]]),
+          searchControl: h('input', { placeholder: text('Search domains / IPs', '搜索域名 / IP'), 'aria-label': text('Search domains / IPs', '搜索域名 / IP'), value: search, onChange: event => { setSearch(event.target.value); setOffset(0) }, style: inputStyle }),
+          sortControl: select(sortBy, value => { setSort(value); setOffset(0) }, [['totalBytes', text('Total', '总流量')], ['downloadBytes', text('Download', '下行')], ['uploadBytes', text('Upload', '上行')]]),
+          onSort: value => { setSort(value); setOffset(0) },
+          previous: button(text('Previous', '上一页'), () => setOffset(Math.max(0, offset - 20)), offset === 0),
+          next: button(text('Next', '下一页'), () => setOffset(offset + 20), offset + 20 >= (report?.hostCount ?? 0)),
+          reset: button(text('Reset statistics', '重置统计'), () => { if (window.confirm(text('Permanently reset all traffic statistics and history?', '永久重置全部流量统计和历史？'))) void run('reset', {}) }),
+        }),
       )
     }
 

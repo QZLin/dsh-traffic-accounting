@@ -22,13 +22,14 @@ export function queryTraffic(stats: any, args: any = {}, coverage: any = {}) {
   const hostRows = range === 'all' ? stats.hosts : range === 'session' ? stats.session.hosts : (stats.history?.hosts ?? []).filter(row => row.t * 1000 >= start)
   const hosts = new Map<string, any>()
   for (const row of hostRows) {
-    const previous = hosts.get(row.host) ?? { host: row.host, up: 0, down: 0, req: 0, first: row.first, last: row.last }
+    const previous = hosts.get(row.host) ?? { host: row.host, up: 0, down: 0, req: 0, first: row.first, last: row.last, lastRoute: row.route ?? null }
     previous.up += row.up; previous.down += row.down; previous.req += row.req
-    previous.first = Math.min(previous.first ?? row.first, row.first ?? previous.first)
+    if (row.first !== undefined) previous.first = Math.min(previous.first ?? row.first, row.first)
+    if (row.last >= previous.last && row.route !== undefined) previous.lastRoute = row.route
     previous.last = Math.max(previous.last, row.last)
     hosts.set(row.host, previous)
   }
-  const listed = [...hosts.values()].filter(row => (args.host == null || row.host === args.host.toLowerCase()) && (!args.search || row.host.includes(String(args.search).toLowerCase()))).map(row => ({ host: row.host, uploadBytes: row.up, downloadBytes: row.down, totalBytes: row.up + row.down, transactions: row.req, firstSeen: row.first ?? null, lastSeen: row.last }))
+  const listed = [...hosts.values()].filter(row => (args.host == null || row.host === args.host.toLowerCase()) && (!args.search || row.host.includes(String(args.search).toLowerCase()))).map(row => ({ host: row.host, uploadBytes: row.up, downloadBytes: row.down, totalBytes: row.up + row.down, transactions: row.req, firstSeen: row.first ?? null, lastSeen: row.last, lastRoute: row.lastRoute }))
   listed.sort((a, b) => b[sortBy] - a[sortBy] || a.host.localeCompare(b.host))
   return { range, start, end: now, totals: { uploadBytes: measured.up, downloadBytes: measured.down, totalBytes: measured.up + measured.down, transactions: measured.req }, resolution, trends, hosts: listed.slice(offset, offset + limit), hostCount: listed.length, coverage: { ...coverage, historyStartedAt: stats.history?.startedAt ?? null, limitations: 'Legacy totals have no reconstructed history. Calendar ranges use UTC days including today. Partial trend boundary buckets are omitted. Daily host history is bounded to 90 days and 12000 host-day entries. Host table is bounded; evicted hosts do not affect cumulative totals.' } }
 }

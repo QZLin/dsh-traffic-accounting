@@ -122,4 +122,89 @@ console.log('ok    bundle contract')
 console.log('ok    slot registrations: main + sidebar.panellist')
 console.log('ok    icon renders')
 console.log('ok    panel renders before its first poll')
+
+// Render the loaded statistics view with real React elements and seeded hook state.
+// Legacy cumulative domain records must remain visible without historical buckets.
+const data = {
+  proxy: { enabled: false, upstream: '', url: 'http://127.0.0.1:10000' },
+  health: { ok: false, error: 'not probed yet' }, exclude: [], token: 'test-token',
+  stats: { startedAt: 1000, totals: { up: 100, down: 300, req: 4 }, rate: { up: 2, down: 4 },
+    connections: { total: 4, live: 1 }, byRoute: { upstream: { up: 100, down: 300, req: 4 } },
+    buckets: [{ t: 100, up: 10, down: 20 }, { t: 101, up: 2, down: 4 }] },
+}
+const reportData = {
+  totals: { totalBytes: 400, uploadBytes: 100, downloadBytes: 300, transactions: 4 },
+  hostCount: 2, trends: [], coverage: { limitations: 'Legacy history is unavailable.' },
+  hosts: [
+    { host: 'alpha.example.com', uploadBytes: 100, downloadBytes: 200, totalBytes: 300, transactions: 3, firstSeen: null, lastSeen: 2000, lastRoute: 'upstream' },
+    { host: 'beta.example.com', uploadBytes: 0, downloadBytes: 100, totalBytes: 100, transactions: 1, firstSeen: 1000, lastSeen: 3000, lastRoute: 'upstream' },
+  ],
+}
+let hookIndex = 0
+const updates = []
+let seededReport = reportData
+const loadedReact = {
+  ...React,
+  useState(initial) {
+    const index = hookIndex++
+    const value = index === 0 ? data : index === 1 ? { proxy: { enabled: false, upstream: '' }, exclude: '' } : index === 9 ? seededReport : initial
+    return [value, next => updates.push({ index, next })]
+  },
+  useEffect() {},
+}
+const seededModule = entry.factory(specifier => {
+  assert.equal(specifier, 'react')
+  return loadedReact
+})
+let loadedPanel
+seededModule.apply({ slots: {
+  inject(name, factory) { const value = factory(); if (value?.[Symbol.iterator]) for (const _ of value) {} },
+  register(options, component) { if (options.name === 'main') loadedPanel = component; return () => {} },
+} })
+const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+try {
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { language: 'en' } })
+  hookIndex = 0
+  const analyticsMarkup = renderToStaticMarkup(React.createElement(loadedPanel))
+  for (const label of ['Cumulative total', 'Cumulative download', 'Cumulative upload', 'Active connections', 'Recent 180 seconds throughput', 'Per-domain traffic statistics', 'Upload / download distribution', 'Measured route distribution', 'Route and connection details']) assert.ok(analyticsMarkup.includes(label), label)
+  assert.ok(analyticsMarkup.includes('alpha.example.com'))
+  assert.ok(analyticsMarkup.includes('beta.example.com'))
+  assert.ok(analyticsMarkup.includes('75.0%'))
+  assert.ok(analyticsMarkup.includes('25.0%'))
+  assert.match(analyticsMarkup, /value="all" selected=""/)
+  assert.match(analyticsMarkup, /aria-sort="descending"/)
+  assert.match(analyticsMarkup, /Domain transfer details/)
+  assert.match(analyticsMarkup, /Upstream/)
+  assert.match(analyticsMarkup, /No measured buckets for this range/)
+  assert.ok(!analyticsMarkup.includes('<pre>'), 'route details are presented as a table')
+
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { language: 'zh-CN' } })
+  hookIndex = 0
+  const chineseMarkup = renderToStaticMarkup(React.createElement(loadedPanel))
+  assert.match(chineseMarkup, /分域名流量统计/)
+  assert.match(chineseMarkup, /域名流量明细/)
+  assert.match(chineseMarkup, /累计总流量/)
+
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { language: 'en' } })
+  hookIndex = 0
+  const tree = loadedPanel()
+  const analytics = tree.props.children.find(child => child?.props?.rangeControl)
+  analytics.props.searchControl.props.onChange({ target: { value: 'alpha.example' } })
+  assert.deepEqual(updates.slice(-2), [{ index: 7, next: 'alpha.example' }, { index: 8, next: 0 }])
+  analytics.props.onSort('downloadBytes')
+  assert.deepEqual(updates.slice(-2), [{ index: 6, next: 'downloadBytes' }, { index: 8, next: 0 }])
+  analytics.props.rangeControl.props.onChange({ target: { value: '7d' } })
+  assert.deepEqual(updates.slice(-3), [{ index: 4, next: '7d' }, { index: 5, next: 'hour' }, { index: 8, next: 0 }])
+  assert.equal(analytics.props.previous.props.disabled, true)
+  assert.equal(analytics.props.next.props.disabled, true)
+
+  seededReport = { ...reportData, hosts: [], hostCount: 0 }
+  hookIndex = 0
+  assert.match(renderToStaticMarkup(React.createElement(loadedPanel)), /Choose All time to see retained cumulative data/)
+  console.log('ok    loaded analytics, cumulative domains, shares, route tables, localization and controls')
+} finally {
+  if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator)
+  else Reflect.deleteProperty(globalThis, 'navigator')
+}
+
 console.log('client: ok')

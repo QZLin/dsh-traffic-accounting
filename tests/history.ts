@@ -40,3 +40,19 @@ test('legacy totals stay intact without fabricated history and reports validate 
   assert.equal(queryTraffic(upgraded.snapshot(), { range: 'session', host: 'b.example' }).hosts.length, 1)
   for (const args of [{ range: 'bad' }, { limit: -1 }, { limit: 401 }, { sortBy: 'bad' }, { groupBy: 'bad' }, { resolution: 'bad' }, { toggle: true }, { host: 2 }]) assert.throws(() => queryTraffic(upgraded.snapshot(), args))
 })
+
+test('domain reports preserve legacy last-route attribution without inventing historical routes', () => {
+  const recorder = createRecorder()
+  recorder.request('api.example.com', 'upstream', 'enabled')
+  recorder.traffic('api.example.com', 'upstream', 'enabled', 10, 90)
+  const snapshot = recorder.snapshot()
+  // Legacy records can have only a last-seen time.
+  delete snapshot.hosts[0].first
+  const cumulative = queryTraffic(snapshot, { range: 'all', host: 'api.example.com' })
+  assert.equal(cumulative.hosts[0].firstSeen, null)
+  assert.equal(cumulative.hosts[0].lastRoute, 'upstream')
+  assert.equal(cumulative.hosts[0].totalBytes, 100)
+  assert.equal(queryTraffic(snapshot, { range: 'today' }).hosts[0].lastRoute, null)
+  assert.equal(queryTraffic(snapshot, { range: 'session' }).hosts[0].lastRoute, null)
+  assert.equal(queryTraffic(snapshot, { host: 'example.com' }).hosts.length, 0, 'domain attribution uses exact destination names')
+})
