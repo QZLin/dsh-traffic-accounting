@@ -1,0 +1,29 @@
+name: dsh-migrate
+
+on:
+  push:
+    paths:
+      - .github/workflows/dsh-migrate.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  dsh-migrate:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: dsh-migrate-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - name: DSH Plugin Bump Bot
+        uses: QZLin/dsh-migrate-bot@v3
+        with:
+          config: |
+            target: latest
+            autoMerge: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
