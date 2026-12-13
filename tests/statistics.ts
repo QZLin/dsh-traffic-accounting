@@ -309,3 +309,30 @@ test('legacy mode configuration migrates without resetting cumulative statistics
     } finally { for (const dispose of disposers) if (typeof dispose === 'function') await dispose() }
   }
 })
+
+test('read-only tools are opt-in and do not request the service by default', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'traffic-tools-option-'))
+  const previousHome = process.env.HOME
+  process.env.HOME = root
+  t.after(() => { if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome; rmSync(root, { recursive: true, force: true }) })
+  for (const config of [{}, { enableTools: false }, { enableTools: true }]) {
+    const disposers = [], registered = []
+    let injections = 0
+    const effect = factory => { const dispose = factory(); disposers.push(dispose); return dispose }
+    const ctx = {
+      logger: { info() {}, warn() {} }, effect,
+      webServer: { register() { return () => {} } },
+      inject(dependencies, callback) {
+        injections++
+        assert.deepEqual(dependencies, ['tools'])
+        callback({ effect, tools: { register(tool) { registered.push(tool.name); return () => {} } } })
+      },
+    }
+    await apply(ctx, config)
+    try {
+      assert.equal(injections, config.enableTools === true ? 1 : 0)
+      assert.deepEqual(registered, config.enableTools === true ? ['traffic_status', 'traffic_report', 'traffic_hosts', 'traffic_history'] : [])
+    } finally { for (const dispose of disposers) if (typeof dispose === 'function') await dispose() }
+  }
+  await assert.rejects(apply({}, { enableTools: 'true' } as any), /enableTools must be boolean/)
+})

@@ -32,6 +32,7 @@ exclude:
   - 100.64.0.0/10
   - fc00::/7
   - fe80::/10
+enableTools: false # opt in to read-only agent tools; restart/reload after changing
 dailyRetentionDays: 0 # unlimited; positive integer sets retained UTC days
 ```
 
@@ -89,7 +90,9 @@ All endpoints use `/traffic-accounting/api`:
 
 Report query parameters: `range=session|today|7d|30d|all`, `groupBy=host|history`, `sortBy=totalBytes|uploadBytes|downloadBytes`, `limit=1..400`, `offset`, exact `host`, substring `search`, and `resolution=second|minute|hour|day`. JSON POSTs require `content-type: application/json` and the current `x-traffic-accounting-token`. Same-origin, trusted Host and browser fetch-site checks remain enforced with no permissive CORS. Tokens rotate on restart. `TRAFFIC_ACCOUNTING_TRUSTED_HOSTS` accepts additional comma-separated hosts; the historical `CLASH_VERGE_TRUSTED_HOSTS` remains a migration fallback, with the new variable taking precedence even when empty. The old API prefix and mode/node/subscription endpoints are removed.
 
-DSH tools use the existing `ctx.inject(['tools'])` registration convention, so absent tools do not prevent the web panel from mounting:
+Read-only agent tools are **disabled by default**. Set `enableTools: true` in the DSH plugin configuration and reload/restart the plugin to register them. This startup option is separate from the proxy settings API; it does not enable the proxy. When disabled, the plugin does not request the tools service or register any agent tools.
+
+Enabled tools use the existing `ctx.inject(['tools'])` registration convention, so absent tools do not prevent the web panel from mounting:
 
 - `traffic_status`: enabled state, masked upstream, health, rates, cumulative totals, start time and coverage.
 - `traffic_report`: structured range totals, trends, hosts and limitations.

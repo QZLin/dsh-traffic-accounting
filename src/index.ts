@@ -41,6 +41,8 @@ export interface PluginConfig {
   proxy: { enabled: boolean; upstream: string }
   exclude: string[]
   dailyRetentionDays?: number
+  /** Register read-only agent tools at startup; disabled by default. */
+  enableTools?: boolean
 }
 const DEFAULTS: PluginConfig = {
   proxy: { enabled: false, upstream: '' },
@@ -122,6 +124,8 @@ async function importFromProfile(baseDir, specifier) {
  * @param config - optional row configuration from `cordis.patch.yml`.
  */
 export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
+  if (config.enableTools !== undefined && typeof config.enableTools !== 'boolean') throw new Error('enableTools must be boolean')
+  const enableTools = config.enableTools === true
   const log = (message) => {
     try {
       ctx.logger?.info?.(`[traffic-accounting] ${message}`)
@@ -492,7 +496,7 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
       return report({ ...args, groupBy: toolName === 'traffic_hosts' ? 'host' : toolName === 'traffic_history' ? 'history' : args.groupBy })
     },
   }))
-  if (typeof ctx.inject === 'function') ctx.inject(['tools'], scoped => {
+  if (enableTools && typeof ctx.inject === 'function') ctx.inject(['tools'], scoped => {
     for (const tool of tools) scoped.effect(() => scoped.tools.register(tool), `traffic-accounting: ${tool.name}`)
   })
   timer = setInterval(() => { void probe() }, 15_000)

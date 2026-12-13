@@ -44,7 +44,7 @@ const ctx = {
   inject(dependencies, callback) { assert.deepEqual(dependencies, ['tools']); callback({ effect: ctx.effect, tools: { register(tool) { tools.push(tool); return () => {} } } }) },
 }
 try {
-  await apply(ctx)
+  await apply(ctx, { enableTools: true })
   assert.deepEqual(inject, ['webServer']); assert.equal(routes.length, 1); assert.equal(routes[0].path, '/traffic-accounting/api')
   assert.deepEqual(tools.map(tool => tool.name), ['traffic_status', 'traffic_report', 'traffic_hosts', 'traffic_history'])
   let token = ''
