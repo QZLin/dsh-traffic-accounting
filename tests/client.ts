@@ -143,11 +143,12 @@ const reportData = {
 let hookIndex = 0
 const updates = []
 let seededReport = reportData
+const hookOverrides = new Map()
 const loadedReact = {
   ...React,
   useState(initial) {
     const index = hookIndex++
-    const value = index === 0 ? data : index === 1 ? { proxy: { enabled: false, upstream: '' }, exclude: '' } : index === 9 ? seededReport : initial
+    const value = hookOverrides.has(index) ? hookOverrides.get(index) : index === 0 ? data : index === 1 ? { proxy: { enabled: false, upstream: '' }, exclude: '' } : index === 9 ? seededReport : initial
     return [value, next => updates.push({ index, next })]
   },
   useEffect() {},
@@ -166,7 +167,7 @@ try {
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { language: 'en' } })
   hookIndex = 0
   const analyticsMarkup = renderToStaticMarkup(React.createElement(loadedPanel))
-  for (const label of ['Traffic', 'Proxy settings', 'Saved meters', 'Temporary second-level capture', 'Exports and storage', 'Export hosts', 'Export minutes', 'Exact host filter', 'Range total', 'Download', 'Upload', 'Active connections', 'Recent 180 seconds throughput', 'Per-domain traffic statistics', 'Upload / download distribution', 'Measured route distribution', 'Route and connection details']) assert.ok(analyticsMarkup.includes(label), label)
+  for (const label of ['Proxy settings', 'Saved meters', 'Temporary second-level capture', 'Exports and storage', 'Export hosts', 'Export minutes', 'Exact host filter', 'Range total', 'Download', 'Upload', 'Active connections', 'Recent 180 seconds throughput', 'Per-domain traffic statistics', 'Upload / download distribution', 'Measured route distribution', 'Route and connection details']) assert.ok(analyticsMarkup.includes(label), label)
   assert.ok(analyticsMarkup.includes('alpha.example.com'))
   assert.ok(analyticsMarkup.includes('beta.example.com'))
   assert.ok(analyticsMarkup.includes('75.0%'))
@@ -176,6 +177,12 @@ try {
   assert.match(analyticsMarkup, /Domain transfer details/)
   assert.match(analyticsMarkup, /Upstream/)
   assert.match(analyticsMarkup, /No measured buckets for this range/)
+  assert.ok(!analyticsMarkup.includes('<nav>'), 'settings are a group rather than tabs')
+  assert.ok(analyticsMarkup.indexOf('Proxy settings') < analyticsMarkup.indexOf('Per-domain traffic statistics'))
+  assert.match(analyticsMarkup,/Shared domain traffic trend/)
+  assert.match(analyticsMarkup,/Expand a domain to show its trend here/)
+  assert.match(analyticsMarkup,/preserveAspectRatio="none"/)
+  assert.match(analyticsMarkup,/height:260px/)
   assert.ok(!analyticsMarkup.includes('<pre>'), 'route details are presented as a table')
 
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { language: 'zh-CN' } })
@@ -197,6 +204,39 @@ try {
   assert.deepEqual(updates.slice(-3), [{ index: 4, next: '7d' }, { index: 5, next: 'auto' }, { index: 8, next: 0 }])
   assert.equal(analytics.props.previous.props.disabled, true)
   assert.equal(analytics.props.next.props.disabled, true)
+
+  const nodes = root => {
+    const all = []
+    const visit = node => {
+      if (Array.isArray(node)) { node.forEach(visit); return }
+      if (!node || typeof node !== 'object') return
+      all.push(node); visit(node.props?.children)
+    }
+    visit(root); return all
+  }
+  hookIndex = 30
+  const unselected = analytics.type(analytics.props)
+  const domainTable = nodes(unselected).find(node => node.props?.onExpand)
+  domainTable.props.onExpand('alpha.example.com', true)
+  assert.equal(updates.at(-1).next(null), 'alpha.example.com')
+  hookOverrides.set(30, 'alpha.example.com')
+  hookIndex = 30
+  const selectedTree = analytics.type(analytics.props)
+  const selectedTable = nodes(selectedTree).find(node => node.props?.onExpand)
+  const sharedTrend = nodes(selectedTree).filter(node => node.props?.host === 'alpha.example.com')
+  assert.equal(sharedTrend.length, 1, 'one shared chart tracks the expanded domain')
+  assert.equal(selectedTable.props.expandedHost, 'alpha.example.com')
+  const tableTree = selectedTable.type(selectedTable.props)
+  const domainDetails = nodes(tableTree).filter(node => node.type === 'details')
+  assert.deepEqual(domainDetails.map(node => node.props.open), [true, false])
+  assert.equal(nodes(tableTree).filter(node => node.props?.host).length, 0, 'no row contains its own trend chart')
+  domainDetails[1].props.onToggle({ currentTarget: { open: true } })
+  assert.equal(updates.at(-1).next('alpha.example.com'), 'beta.example.com')
+  domainDetails[0].props.onToggle({ currentTarget: { open: false } })
+  assert.equal(updates.at(-1).next('beta.example.com'), 'beta.example.com', 'closing the old row preserves the newly selected domain')
+  selectedTable.props.onExpand('alpha.example.com', false)
+  assert.equal(updates.at(-1).next('alpha.example.com'), null)
+  hookOverrides.clear()
 
   seededReport = { ...reportData, hosts: [], hostCount: 0 }
   hookIndex = 0

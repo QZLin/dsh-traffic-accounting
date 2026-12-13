@@ -77,13 +77,25 @@ window.__ModuleLoader__.load({
       }))
     }
     function Sparkline(props) {
+      const [width,setWidth] = React.useState(600)
+      const container = React.useRef(null)
+      React.useEffect(()=>{
+        const element=container.current
+        if(!element)return
+        const measure=()=>setWidth(Math.max(320,element.getBoundingClientRect().width))
+        measure()
+        if(typeof ResizeObserver==='undefined')return
+        const observer=new ResizeObserver(measure)
+        observer.observe(element)
+        return ()=>observer.disconnect()
+      },[])
       const buckets = props.buckets || []
-      if (!buckets.length) return h('p', { style: { fontSize: 12, color: C.text3 } }, text('No measured buckets for this range.', '该范围没有已记录的时间桶。'))
+      if (!buckets.length) return h('div', { ref:container,style: { minHeight:260,width:'100%',display:'flex',alignItems:'center',justifyContent:'center',fontSize:12,color:C.text3 } }, text('No measured buckets for this range.', '该范围没有已记录的时间桶。'))
       const measuredPeak = Math.max(0, ...buckets.map(row => Math.max(row.up, row.down)))
       const peak = Math.max(1, measuredPeak)
       const first = buckets[0].t, last = buckets[buckets.length - 1].t
-      const x = t => 64 + (last === first ? 0.5 : (t - first) / (last - first)) * 524
-      const y = value => 128 - value / peak * 108
+      const x = t => 64 + (last === first ? 0.5 : (t - first) / (last - first)) * (width-76)
+      const y = value => 224 - value / peak * 200
       // Historical gaps remain gaps; no zero buckets or even spacing are invented.
       const groups = []
       for (const row of buckets) {
@@ -92,21 +104,20 @@ window.__ModuleLoader__.load({
         else group.push(row)
       }
       const axisTime = t => new Date(t * 1000).toLocaleString(undefined, props.bucketSeconds >= 86400 ? { month: 'short', day: 'numeric' } : { hour: '2-digit', minute: '2-digit', ...(props.bucketSeconds === 1 ? { second: '2-digit' } : {}) })
-      return h('div', null,
+      return h('div', {ref:container,style:{width:'100%',minWidth:0}},
         h('div', { style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, fontSize: 11, color: C.text3, marginBottom: 8 } },
           h('span', null, text('Measured bytes per bucket', '每个时间桶的实测字节数')),
           h('span', null, h('span', { style: { color: C.down } }, '■ ' + text('Download', '下行')), h('span', { style: { color: C.up, marginLeft: 12 } }, '■ ' + text('Upload', '上行')), h('span', { style: { marginLeft: 12 } }, text('Peak ', '峰值 ') + bytes(measuredPeak) + (props.bucketSeconds === 1 ? '/s' : '/' + text('bucket', '桶'))))),
-        h('svg', { viewBox: '0 0 600 156', role: 'img', 'aria-label': props.label, style: { width: '100%', height: props.compact ? 90 : 120, display: 'block' } },
-          [0, 0.5, 1].map(ratio => h('g', { key: ratio }, h('line', { x1: 64, y1: y(peak * ratio), x2: 588, y2: y(peak * ratio), stroke: C.border, strokeWidth: 1, strokeDasharray: ratio ? '3 4' : undefined }), h('text', { x: 56, y: y(peak * ratio) + 3, fill: C.text3, fontSize: 9, textAnchor: 'end' }, bytes(peak * ratio)))),
+        h('svg', { viewBox: `0 0 ${width} 260`, preserveAspectRatio:'none', role: 'img', 'aria-label': props.label, style: { width: '100%', height: 260, display: 'block' } },
+          [0, 0.5, 1].map(ratio => h('g', { key: ratio }, h('line', { x1: 64, y1: y(peak * ratio), x2: width-12, y2: y(peak * ratio), stroke: C.border, strokeWidth: 1, strokeDasharray: ratio ? '3 4' : undefined }), h('text', { x: 56, y: y(peak * ratio) + 3, fill: C.text3, fontSize: 9, textAnchor: 'end' }, bytes(peak * ratio)))),
           groups.map((group, i) => h('g', { key: i },
-            h('polygon', { points: `${x(group[0].t)},128 ` + group.map(row => `${x(row.t)},${y(row.down)}`).join(' ') + ` ${x(group[group.length - 1].t)},128`, fill: C.down, opacity: 0.12 }),
+            h('polygon', { points: `${x(group[0].t)},224 ` + group.map(row => `${x(row.t)},${y(row.down)}`).join(' ') + ` ${x(group[group.length - 1].t)},224`, fill: C.down, opacity: 0.12 }),
             ['down', 'up'].map(key => group.length === 1 ? h('circle', { key, cx: x(group[0].t), cy: y(group[0][key]), r: 2, fill: key === 'down' ? C.down : C.up }) : h('polyline', { key, points: group.map(row => `${x(row.t)},${y(row[key])}`).join(' '), fill: 'none', stroke: key === 'down' ? C.down : C.up, strokeWidth: 1.5, vectorEffect: 'non-scaling-stroke' })))),
-          h('text', { x: 64, y: 149, fill: C.text3, fontSize: 9 }, axisTime(first)),
-          h('text', { x: 588, y: 149, fill: C.text3, fontSize: 9, textAnchor: 'end' }, axisTime(last))),
+          h('text', { x: 64, y: 250, fill: C.text3, fontSize: 9 }, axisTime(first)),
+          h('text', { x: width-12, y: 250, fill: C.text3, fontSize: 9, textAnchor: 'end' }, axisTime(last))),
       )
     }
     function HostTable(props) {
-      const [expanded,setExpanded] = React.useState({})
       const hosts = props.hosts || []
       if (!hosts.length) return h('p', { style: { color: C.text3, fontSize: 12 } }, props.search ? text('No matching domains.', '没有匹配的域名。') : text('No domain measurements in this range. Choose All time to see retained cumulative data.', '该范围暂无域名统计。选择“全部累计”可查看保留的累计数据。'))
       const head = { fontSize: 11, color: C.text3, padding: '8px 10px', textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 500 }
@@ -121,10 +132,9 @@ window.__ModuleLoader__.load({
           const share = host.share ?? (props.total > 0 ? host.totalBytes / props.total * 100 : 0)
           return h('tr', { key: host.host },
             h('td', { style: { ...cell, textAlign: 'left', minWidth: 180, whiteSpace: 'normal' } },
-              h('details', {onToggle:event=>{const open=event.currentTarget.open;setExpanded(previous=>({...previous,[host.host]:open}))}}, h('summary', { style: { cursor: 'pointer', color: C.text, overflowWrap: 'anywhere' } }, host.host),
+              h('details', {open:props.expandedHost===host.host,onToggle:event=>props.onExpand(host.host,event.currentTarget.open)}, h('summary', { style: { cursor: 'pointer', color: C.text, overflowWrap: 'anywhere' } }, host.host),
                 h('div', { style: { ...section, marginTop: 6, minWidth: 200 } },
                   h('div', null, (host.routes ?? []).map(r => h('p', { key: r.route }, routeLabel(r.route) + ': ↓ ' + bytes(r.downloadBytes) + ' ↑ ' + bytes(r.uploadBytes) + ' · ' + r.transactions))),
-                  expanded[host.host] && h(HostTrend, { host: host.host, query: props.query }),
                   h('div', { style: cardTitle }, text('Domain transfer details', '域名流量明细')),
                   h(SplitBar, { rows: [{ label: text('Download', '下行'), value: host.downloadBytes, color: C.down }, { label: text('Upload', '上行'), value: host.uploadBytes, color: C.up }] }),
                   h('p', { style: { color: C.text3, fontSize: 11 } }, text('Share of accounted traffic in selected range: ', '占所选范围已计量流量：') + share.toFixed(1) + '%'),
@@ -141,13 +151,24 @@ window.__ModuleLoader__.load({
     }
     function HostTrend(props) {
       const [detail, setDetail] = React.useState(null)
-      React.useEffect(() => { let alive=true; fetch('/traffic-accounting/api/history?' + props.query + '&host=' + encodeURIComponent(props.host)).then(r=>r.json()).then(r=>{if(alive)setDetail(r)}); return ()=>{alive=false} }, [props.host,props.query])
-      return detail ? h(Sparkline, { buckets: detail.trends, bucketSeconds: {minute:60,hour:3600,day:86400}[detail.resolution], compact:true,label:'Host traffic trend' }) : null
+      const [error,setError] = React.useState('')
+      React.useEffect(() => {
+        let alive=true
+        setDetail(null);setError('')
+        fetch('/traffic-accounting/api/history?' + props.query + '&host=' + encodeURIComponent(props.host))
+          .then(async response=>{const result=await response.json();if(!response.ok)throw new Error(result.error||'Request failed');return result})
+          .then(result=>{if(alive)setDetail(result)})
+          .catch(error=>{if(alive)setError(error.message)})
+        return ()=>{alive=false}
+      }, [props.host,props.query])
+      return detail ? h(Sparkline, { buckets: detail.trends, bucketSeconds: {minute:60,hour:3600,day:86400}[detail.resolution],label:text('Host traffic trend','域名流量趋势') }) : h('div',{role:error?'alert':'status',style:{minHeight:240,display:'flex',alignItems:'center',justifyContent:'center',color:error?C.bad:C.text3}},error||text('Loading domain trend…','正在加载域名趋势…'))
     }
     function TrafficAnalytics(props) {
       const { view, report } = props
+      const [expandedHost,setExpandedHost] = React.useState(null)
       const stats = view.stats, totals = { up: report?.totals?.uploadBytes ?? 0, down: report?.totals?.downloadBytes ?? 0, req: report?.totals?.transactions ?? 0 }
       const hostRows = report?.hosts ?? []
+      const selectedHost = hostRows.some(row=>row.host===expandedHost) ? expandedHost : null
       const selected = report?.totals
       const routes = report?.routes ? Object.fromEntries(report.routes.map(r=>[r.route,{up:r.uploadBytes,down:r.downloadBytes,req:r.transactions}])) : stats.byRoute
       return h('section', { 'aria-label': text('Traffic analytics', '流量统计'), style: { display: 'flex', flexDirection: 'column', gap: 8 } },
@@ -174,7 +195,10 @@ window.__ModuleLoader__.load({
         h('div', { style: section },
           h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 12 } },
             h('h3', { style: { ...cardTitle, marginBottom: 0 } }, text('Per-domain traffic statistics', '分域名流量统计') + ' · ' + (report?.hostCount ?? 0)), h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } }, props.searchControl, props.sortControl)),
-          h(HostTable, { hosts: hostRows, search: props.search, sortBy: props.sortBy, onSort: props.onSort, total: selected?.totalBytes ?? 0, query: props.query }),
+          h('div', {'aria-label':text('Shared domain traffic trend','共用域名流量趋势'),style:{width:'100%',minWidth:0,marginBottom:12}},
+            h('div',{style:cardTitle},text('Domain traffic trend','域名流量趋势')+(selectedHost?' · '+selectedHost:'')),
+            selectedHost ? h(HostTrend,{key:selectedHost,host:selectedHost,query:props.query}) : h('div',{style:{minHeight:240,display:'flex',alignItems:'center',justifyContent:'center',color:C.text3,fontSize:12}},text('Expand a domain to show its trend here.','展开任意域名，在此显示它的流量趋势。'))),
+          h(HostTable, { expandedHost:selectedHost,onExpand:(host,open)=>setExpandedHost(previous=>open?host:previous===host?null:previous),hosts: hostRows, search: props.search, sortBy: props.sortBy, onSort: props.onSort, total: selected?.totalBytes ?? 0, query: props.query }),
           h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginTop: 12 } },
             h('span', { style: { fontSize: 11, color: C.text3 } }, hostRows.length ? `${props.offset + 1}–${props.offset + hostRows.length} / ${report.hostCount}` : '0 / 0'), h('div', null, props.previous, props.next)),
           h('p', { style: { fontSize: 11, color: C.text3, lineHeight: 1.6, marginBottom: 0 } }, text('All values use the selected range. Search and pagination do not change the share denominator. Expand a host for its route breakdown.', '所有数值使用所选范围。搜索分页不改变占比分母。展开域名查看路由明细。'))),
@@ -202,7 +226,6 @@ window.__ModuleLoader__.load({
       const [search, setSearch] = React.useState('')
       const [offset, setOffset] = React.useState(0)
       const [report, setReport] = React.useState(null)
-      const [tab,setTab] = React.useState('traffic')
       const [from,setFrom] = React.useState('')
       const [to,setTo] = React.useState('')
       const [duration,setDuration] = React.useState('1')
@@ -261,10 +284,9 @@ window.__ModuleLoader__.load({
       const button = (label, onClick, disabled = busy) => h('button', { type: 'button', onClick, disabled, style: { ...inputStyle, margin: 4, cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.5 : 1 } }, label)
       const select = (value, onChange, options) => h('select', { value, onChange: event => onChange(event.target.value), 'aria-label': options[0][0] === 'all' ? text('Time range', '时间范围') : options[0][0] === 'auto' ? text('Bucket resolution', '时间粒度') : text('Sort domains by', '域名排序'), style: { ...inputStyle, margin: 4 } }, options.map(([key, label]) => h('option', { key, value: key }, label)))
       return h('div', { style: { height: '100%', overflowY: 'auto', boxSizing: 'border-box', padding: '10px 12px', color: C.text, background: C.bg, fontFamily: 'var(--dsw-font-family, system-ui)', display: 'flex', flexDirection: 'column', gap: 8 } },
-        h('nav', null, button(text('Traffic', '流量'), ()=>setTab('traffic')),button(text('Proxy settings', '代理设置'),()=>setTab('settings'))),
         error && h('p', { role: 'alert', style: { color: '#e65b5b' } }, error),
-        tab === 'settings' && h('section', { style: section },
-          h('h2', null, text('Proxy', '代理')),
+        h('section', { style: section },
+          h('h2', {style:{fontSize:15,margin:'0 0 8px'}}, text('Proxy settings', '代理设置')),
           h('label', null, h('input', { type: 'checkbox', role: 'switch', checked: draft.proxy.enabled, onChange: event => setDraft({ ...draft, proxy: { ...draft.proxy, enabled: event.target.checked } }) }), text(' Enable proxy', ' 启用代理')),
           h('label', { style: { display: 'block', marginTop: 8 } }, text('Upstream proxy address', '上游代理地址'), h('input', { type: 'text', value: draft.proxy.upstream, placeholder: 'socks5h://127.0.0.1:1080', onChange: event => setDraft({ ...draft, proxy: { ...draft.proxy, upstream: event.target.value } }), style: { ...inputStyle, width: '100%', boxSizing: 'border-box', marginTop: 4 } })),
           h('details', null, h('summary', null, text('Exclusion rules', '排除规则')), h('textarea', { 'aria-label': text('Exclusion rules, one per line', '排除规则，每行一条'), value: draft.exclude, rows: 6, onChange: event => setDraft({ ...draft, exclude: event.target.value }), style: { ...inputStyle, width: '100%', boxSizing: 'border-box' } }), h('p', null, text('Excluded destinations connect directly without accounting. CIDRs match IP literals only; no extra DNS lookup.', '排除目标直连且不计数。CIDR 仅匹配 IP 字面量，不额外查询 DNS。'))),
@@ -272,7 +294,7 @@ window.__ModuleLoader__.load({
           button(text('Test saved connection', '测试已保存连接'), () => void run('probe', {})),
           h('p', { role: 'status' }, (view.proxy.enabled ? text('Enabled', '已启用') : text('Disabled', '已禁用')) + ' · ' + (view.health.ok ? text('Upstream reachable', '上游可达') : view.health.error) + ' · ' + text('TCP health check; authentication is verified by transfers.', 'TCP 健康检查；认证由实际传输验证。')),
         ),
-        tab === 'traffic' && h(TrafficAnalytics, {
+        h(TrafficAnalytics, {
           view, report, resolution:report?.resolution??'day', sortBy, search, offset, query: new URLSearchParams({fromMs:String(report?.start ?? 0),toMs:String(report?.end ?? Date.now()),resolution:report?.resolution??'day'}).toString(),
           rangeControl: select(range, value => { setRange(value); setResolution('auto'); setOffset(0) }, ['all','today','yesterday','1h','6h','24h','7d','30d','custom','since','duration','meter'].map(k=>[k,k])),
           resolutionControl: select(resolution,setResolution,[['auto','Auto'],['minute','Minute'],['hour','Hour'],['day','Day']]),
@@ -293,17 +315,17 @@ window.__ModuleLoader__.load({
           next: button(text('Next', '下一页'), () => setOffset(offset + 20), offset + 20 >= (report?.hostCount ?? 0)),
           reset: button(text('Reset statistics', '重置统计'), () => { if (window.confirm(text('Clear permanent traffic and saved meters? Exports and temporary capture will remain.', '清除永久流量和计量标记？导出文件和临时捕获将保留。'))) void run('reset', {}) }),
         }),
-        tab === 'traffic' && h('details', {style:section}, h('summary',null,'Saved meters'),
+        h('details', {style:section}, h('summary',null,'Saved meters'),
           h('input',{value:meterName,placeholder:'Meter name',onChange:e=>setMeterName(e.target.value),style:inputStyle}),
           h('input',{type:'datetime-local',value:from,'aria-label':'Meter start',onChange:e=>setFrom(e.target.value),style:inputStyle}),
           button('Create now',()=>void run('meters',{name:meterName})),button('Create at selected time',()=>void run('meters',{name:meterName,startTimeMs:new Date(from).getTime()})),
           (view.meters??[]).map(m=>h('div',{key:m.id},m.name+' · '+timestamp(m.startTimeMs)+' · '+Math.floor((Date.now()-m.startTimeMs)/60000)+' min',button('Use',()=>{setMark(String(m.id));setRange('meter')}),button('Rename',()=>{const name=window.prompt('Meter name',m.name);if(name)void run('meters',{id:m.id,name})}),button('Delete',()=>void run('meters/'+m.id,{},'DELETE'))))),
-        tab === 'traffic' && h('details',{style:section,open:true},h('summary',null,'Temporary second-level capture'),
+        h('details',{style:section,open:true},h('summary',null,'Temporary second-level capture'),
           view.capture?.active?.persistence?.error && h('p',{role:'alert',style:{color:C.bad}},view.capture.active.persistence.error),
           h('p',null,'Independent of permanent minute accounting. '+(view.capture?.active ? 'Capturing since '+timestamp(view.capture.active.start)+' · '+Math.floor((Date.now()-view.capture.active.start)/1000)+' s · '+bytes(Number(view.capture.active.totals?.uploadBytes??0)+Number(view.capture.active.totals?.downloadBytes??0)) : 'Disabled')),
           button('Start',()=>void run('capture/start',{}),busy||!!view.capture?.active),button('Stop and export',()=>void run('capture/stop',{}),busy||!view.capture?.active),
           (view.capture?.sessions??[]).filter(s=>s.id!==view.capture?.active?.id).map(s=>h('div',{key:s.id},s.state+' · '+timestamp(s.start)+' '+(s.error??''),button('Recover / export',()=>void run('capture/recover',{id:s.id})),button('Discard',()=>{if(window.confirm('Discard this temporary capture?'))void run('capture/discard',{id:s.id})})))),
-        tab === 'traffic' && h('details',{style:section,open:true},h('summary',null,'Exports and storage'),
+        h('details',{style:section,open:true},h('summary',null,'Exports and storage'),
           h('p',null,bytes(view.persistence?.size)+' · Last flush '+timestamp(view.persistence?.lastFlush)+' · '+(view.persistence?.error||'Persistence healthy')+' · pending '+(view.persistence?.pending??0)),
           (view.capture?.exports??[]).map(e=>h('div',{key:e.id},h('a',{href:'/traffic-accounting/api/exports/'+e.id+'/download'},e.filename),' · '+bytes(e.size)+' · '+e.status+' · '+timestamp(e.start)+' — '+timestamp(e.end)+' · '+bytes(e.totalBytes),button('Delete export',()=>{if(window.confirm('Delete this CSV?'))void run('exports/'+e.id,{},'DELETE')})))),
       )
