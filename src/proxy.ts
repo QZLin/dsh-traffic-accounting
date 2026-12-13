@@ -1,5 +1,5 @@
 /**
- * The transport and measurement half of dsh-clash-verge.
+ * The transport and measurement half of dsh-traffic-accounting.
  *
  * One loopback HTTP proxy that every harness request can be pointed at, plus the recorder that
  * turns what flows through it into a report. Routing is decided here — per connection, on the
@@ -11,10 +11,11 @@
  * recorder publishes therefore describes traffic that actually moved, not traffic that was planned:
  * when the upstream is down the route says `direct` and the report says `direct`.
  *
- * @module dsh-clash-verge/proxy
+ * @module dsh-traffic-accounting/proxy
  */
 
 import http from 'node:http'
+import https from 'node:https'
 import net from 'node:net'
 import tls from 'node:tls'
 
@@ -522,7 +523,7 @@ export function createProxyServer(options: ProxyOptions) {
     clientSocket.on('error', () => {})
     if (!isValidTarget(host, port)) {
       // Before any counting: a target this proxy cannot even attempt is not traffic of ours.
-      refuse(clientSocket, 400, `dsh-clash-verge: cannot CONNECT to ${JSON.stringify(req.url ?? '')}`)
+      refuse(clientSocket, 400, `dsh-traffic-accounting: cannot CONNECT to ${JSON.stringify(req.url ?? '')}`)
       return
     }
     const chosen = route(host, port)
@@ -537,7 +538,7 @@ export function createProxyServer(options: ProxyOptions) {
     }
 
     if (chosen === 'blocked') {
-      refuse(clientSocket, 502, `dsh-clash-verge: ${host}:${port} was not sent — this preset fails closed while the upstream is unreachable`)
+      refuse(clientSocket, 502, `dsh-traffic-accounting: ${host}:${port} was not sent — this preset fails closed while the upstream is unreachable`)
       done()
       return
     }
@@ -547,13 +548,13 @@ export function createProxyServer(options: ProxyOptions) {
       try {
         target = net.connect({ host, port })
       } catch (error) {
-        refuse(clientSocket, 502, `dsh-clash-verge: cannot reach ${host}:${port} (${error.message})`)
+        refuse(clientSocket, 502, `dsh-traffic-accounting: cannot reach ${host}:${port} (${error.message})`)
         done()
         return
       }
       target.once('connect', () => {
         target.setNoDelay(true)
-        clientSocket.write('HTTP/1.1 200 Connection Established\r\nProxy-Agent: dsh-clash-verge\r\n\r\n')
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\nProxy-Agent: dsh-traffic-accounting\r\n\r\n')
         if (head !== undefined && head.length > 0) {
           recorder.traffic(host, chosen, currentMode, head.length, 0)
           target.write(head)
@@ -568,7 +569,7 @@ export function createProxyServer(options: ProxyOptions) {
       })
       target.once('error', (error) => {
         log(`direct connect ${host}:${port} failed: ${error.message}`)
-        refuse(clientSocket, 502, `dsh-clash-verge: cannot reach ${host}:${port} (${error.message})`)
+        refuse(clientSocket, 502, `dsh-traffic-accounting: cannot reach ${host}:${port} (${error.message})`)
         done()
       })
       return
@@ -576,7 +577,7 @@ export function createProxyServer(options: ProxyOptions) {
 
     const up = upstream()
     if (up === undefined) {
-      refuse(clientSocket, 502, 'dsh-clash-verge: no upstream is configured for this mode')
+      refuse(clientSocket, 502, 'dsh-traffic-accounting: no upstream is configured for this mode')
       done()
       return
     }
@@ -590,7 +591,7 @@ export function createProxyServer(options: ProxyOptions) {
           done()
           return
         }
-        clientSocket.write('HTTP/1.1 200 Connection Established\r\nProxy-Agent: dsh-clash-verge\r\n\r\n')
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\nProxy-Agent: dsh-traffic-accounting\r\n\r\n')
         if (head !== undefined && head.length > 0) {
           recorder.traffic(host, chosen, currentMode, head.length, 0)
           socket.write(head)
@@ -604,7 +605,7 @@ export function createProxyServer(options: ProxyOptions) {
         )
       }, (error) => {
         log(`tunnel ${host}:${port} via ${up.protocol}://${up.host}:${up.port} failed: ${error.message}`)
-        refuse(clientSocket, 502, `dsh-clash-verge: upstream ${up.host}:${up.port} ${error.message}`)
+        refuse(clientSocket, 502, `dsh-traffic-accounting: upstream ${up.host}:${up.port} ${error.message}`)
         onUpstreamFailure(error.message)
         done()
       })
@@ -615,7 +616,7 @@ export function createProxyServer(options: ProxyOptions) {
     try {
       tunnel = connectUpstream(up)
     } catch (error) {
-      refuse(clientSocket, 502, `dsh-clash-verge: cannot reach upstream ${up.host}:${up.port} (${error.message})`)
+      refuse(clientSocket, 502, `dsh-traffic-accounting: cannot reach upstream ${up.host}:${up.port} (${error.message})`)
       onUpstreamFailure(error.message)
       done()
       return
@@ -626,7 +627,7 @@ export function createProxyServer(options: ProxyOptions) {
       if (settled) return
       settled = true
       tunnel.destroy()
-      refuse(clientSocket, 502, `dsh-clash-verge: upstream ${up.host}:${up.port} ${reason}`)
+      refuse(clientSocket, 502, `dsh-traffic-accounting: upstream ${up.host}:${up.port} ${reason}`)
       onUpstreamFailure(reason)
       done()
     }
@@ -650,12 +651,12 @@ export function createProxyServer(options: ProxyOptions) {
       if (status !== 200) {
         settled = true
         tunnel.destroy()
-        refuse(clientSocket, 502, `dsh-clash-verge: upstream refused ${host}:${port} (${statusLine.trim()})`)
+        refuse(clientSocket, 502, `dsh-traffic-accounting: upstream refused ${host}:${port} (${statusLine.trim()})`)
         done()
         return
       }
       settled = true
-      clientSocket.write('HTTP/1.1 200 Connection Established\r\nProxy-Agent: dsh-clash-verge\r\n\r\n')
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\nProxy-Agent: dsh-traffic-accounting\r\n\r\n')
       if (rest.length > 0) {
         recorder.traffic(host, chosen, currentMode, 0, rest.length)
         clientSocket.write(rest)
@@ -779,7 +780,9 @@ export function createProxyServer(options: ProxyOptions) {
     }
     let outbound
     try {
-      outbound = http.request(requestOptions)
+      outbound = up?.protocol === 'https'
+        ? https.request({ ...requestOptions, rejectUnauthorized: !up.insecure })
+        : http.request(requestOptions)
     } catch (error) {
       fail(error.message)
       return
@@ -827,7 +830,7 @@ export function createProxyServer(options: ProxyOptions) {
         : new URL(`http://${req.headers.host ?? 'unknown'}${raw.startsWith('/') ? raw : `/${raw}`}`)
     } catch {
       res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' })
-      res.end('dsh-clash-verge: cannot parse the request target\n')
+      res.end('dsh-traffic-accounting: cannot parse the request target\n')
       return
     }
     const host = normalizeHost(url.hostname)
@@ -835,7 +838,7 @@ export function createProxyServer(options: ProxyOptions) {
     const port = Number(url.port || defaultPort)
     if (!isValidTarget(host, port)) {
       res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' })
-      res.end(`dsh-clash-verge: cannot reach ${JSON.stringify(url.host)}\n`)
+      res.end(`dsh-traffic-accounting: cannot reach ${JSON.stringify(url.host)}\n`)
       return
     }
     const chosen = route(host, port)
@@ -851,7 +854,7 @@ export function createProxyServer(options: ProxyOptions) {
 
     if (chosen === 'blocked') {
       res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' })
-      res.end(`dsh-clash-verge: ${host}:${port} was not sent — this preset fails closed while the upstream is unreachable\n`)
+      res.end(`dsh-traffic-accounting: ${host}:${port} was not sent — this preset fails closed while the upstream is unreachable\n`)
       done()
       return
     }
@@ -861,7 +864,7 @@ export function createProxyServer(options: ProxyOptions) {
       // sends an absolute https URI over a plain connection is asking this proxy to terminate TLS,
       // which it does not do.
       res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' })
-      res.end('dsh-clash-verge: absolute-form https requests are not supported, use CONNECT\n')
+      res.end('dsh-traffic-accounting: absolute-form https requests are not supported, use CONNECT\n')
       done()
       return
     }
@@ -869,7 +872,7 @@ export function createProxyServer(options: ProxyOptions) {
     const up = chosen === 'direct' ? undefined : upstream()
     if (chosen === 'upstream' && up === undefined) {
       res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' })
-      res.end('dsh-clash-verge: no upstream is configured for this mode\n')
+      res.end('dsh-traffic-accounting: no upstream is configured for this mode\n')
       done()
       return
     }
@@ -903,7 +906,7 @@ export function createProxyServer(options: ProxyOptions) {
 
     let outbound
     try {
-      outbound = http.request(requestOptions, (answer) => {
+      const onAnswer = (answer: http.IncomingMessage) => {
         const headers = forwardableHeaders(answer.headers)
         res.writeHead(answer.statusCode ?? 502, answer.statusMessage, headers)
         answer.on('data', (chunk) => {
@@ -912,10 +915,14 @@ export function createProxyServer(options: ProxyOptions) {
         answer.pipe(res)
         answer.on('end', done)
         answer.on('error', done)
-      })
+        answer.on('aborted', done)
+      }
+      outbound = up?.protocol === 'https'
+        ? https.request({ ...requestOptions, rejectUnauthorized: !up.insecure }, onAnswer)
+        : http.request(requestOptions, onAnswer)
     } catch (error) {
       res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' })
-      res.end(`dsh-clash-verge: cannot reach ${host}:${port} (${error.message})\n`)
+      res.end(`dsh-traffic-accounting: cannot reach ${host}:${port} (${error.message})\n`)
       if (chosen === 'upstream') onUpstreamFailure(error.message)
       done()
       return
@@ -923,12 +930,13 @@ export function createProxyServer(options: ProxyOptions) {
     req.on('data', (chunk) => {
       recorder.traffic(host, chosen, currentMode, chunk.length, 0)
     })
+    req.on('aborted', () => outbound.destroy())
     req.pipe(outbound)
     outbound.on('error', (error) => {
       log(`request ${host}:${port} failed: ${error.message}`)
       if (!res.headersSent) {
         res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' })
-        res.end(`dsh-clash-verge: ${error.message}\n`)
+        res.end(`dsh-traffic-accounting: ${error.message}\n`)
       } else {
         res.destroy()
       }
@@ -936,6 +944,7 @@ export function createProxyServer(options: ProxyOptions) {
       done()
     })
     res.on('close', () => {
+      if (!res.writableFinished) outbound.destroy()
       // The one-shot agent exists only to hand Node the tunnelled socket; nothing else holds a
       // reference to it, so it has to be told to let go of its sockets here.
       if (native && requestOptions.agent instanceof http.Agent) requestOptions.agent.destroy()
@@ -943,10 +952,24 @@ export function createProxyServer(options: ProxyOptions) {
     })
   })
 
+  // HTTP closeAllConnections excludes upgraded/CONNECT sockets. Track them for safe unload.
+  const clients = new Set<net.Socket>()
+  server.on('connection', socket => {
+    clients.add(socket)
+    socket.once('close', () => clients.delete(socket))
+  })
+
   server.on('clientError', (error, socket) => {
     if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\n\r\n')
     log(`proxy client error: ${error.message}`)
   })
 
-  return server
+  return Object.assign(server, {
+    async destroyProxyConnections() {
+      await Promise.all([...clients].map(socket => new Promise<void>(resolve => {
+        socket.once('close', () => resolve())
+        socket.destroy()
+      })))
+    },
+  })
 }

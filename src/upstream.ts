@@ -11,7 +11,7 @@
  *
  * Supported: `http`, `https`, `socks5`, `socks5h`, `trojan`.
  *
- * @module dsh-clash-verge/upstream
+ * @module dsh-traffic-accounting/upstream
  */
 
 import crypto from 'node:crypto'
@@ -93,8 +93,12 @@ export function parseUpstream(value: unknown): Upstream | undefined {
 
   const protocol = url.protocol.slice(0, -1)
   const host = bare(url.hostname)
-  let username = url.username === '' ? undefined : decodeURIComponent(url.username)
-  let password = url.password === '' ? undefined : decodeURIComponent(url.password)
+  let username: string | undefined
+  let password: string | undefined
+  try {
+    username = url.username === '' ? undefined : decodeURIComponent(url.username)
+    password = url.password === '' ? undefined : decodeURIComponent(url.password)
+  } catch { return undefined }
   if (protocol === 'trojan') {
     // Trojan puts the shared secret in the userinfo slot: `trojan://secret@host:port`. There is no
     // user name in that protocol, so whatever is written there is the password.

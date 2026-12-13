@@ -9,11 +9,28 @@ import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { readFileSync, rmSync } from 'node:fs'
+import { readFileSync, rmSync, mkdtempSync } from 'node:fs'
+
+const originalTrusted = process.env.TRAFFIC_ACCOUNTING_TRUSTED_HOSTS
+const originalLegacyTrusted = process.env.CLASH_VERGE_TRUSTED_HOSTS
+process.env.TRAFFIC_ACCOUNTING_TRUSTED_HOSTS = 'accounting.example'
+process.env.CLASH_VERGE_TRUSTED_HOSTS = 'legacy.example'
+const originalHome = process.env.HOME
+const testHome = mkdtempSync(path.join(os.tmpdir(), 'traffic-accounting-host-'))
+process.env.HOME = testHome
+process.on('exit', () => {
+  if (originalHome === undefined) delete process.env.HOME
+  else process.env.HOME = originalHome
+  if (originalTrusted === undefined) delete process.env.TRAFFIC_ACCOUNTING_TRUSTED_HOSTS
+  else process.env.TRAFFIC_ACCOUNTING_TRUSTED_HOSTS = originalTrusted
+  if (originalLegacyTrusted === undefined) delete process.env.CLASH_VERGE_TRUSTED_HOSTS
+  else process.env.CLASH_VERGE_TRUSTED_HOSTS = originalLegacyTrusted
+  rmSync(testHome, { recursive: true, force: true })
+})
 
 const { apply, formatBytes, inject, MODES } = await import('../lib/index.js')
 
-const stateFile = path.join(os.homedir(), '.dsh', 'storages', 'clash-verge', 'state.json')
+const stateFile = path.join(os.homedir(), '.dsh', 'storages', 'traffic-accounting', 'state.json')
 const statsFile = path.join(path.dirname(stateFile), 'stats.json')
 rmSync(stateFile, { force: true })
 rmSync(statsFile, { force: true })
@@ -21,6 +38,7 @@ rmSync(statsFile, { force: true })
 const logs = []
 const disposers = []
 let route
+const routes = []
 let tool
 
 const ctx = {
@@ -37,6 +55,7 @@ const ctx = {
   },
   webServer: {
     register(definition) {
+      routes.push(definition)
       route = definition
       return () => {}
     },
@@ -88,8 +107,10 @@ const intranetPort = await new Promise<number>((resolve) => intranet.listen(0, l
 
 await apply(ctx)
 assert.equal(route?.kind, 'prefix')
-assert.equal(route.path, '/clash-verge/api')
+assert.equal(route.path, '/traffic-accounting/api')
 assert.equal(tool?.name, 'egress_mode')
+assert.deepEqual(routes.map(value => value.path), ['/clash-verge/api', '/traffic-accounting/api'])
+assert.equal(routes[0].handler, routes[1].handler, 'compatibility alias shares authentication and handler')
 assert.deepEqual(MODES.map((entry) => entry.id), ['off', 'direct', 'external', 'global'])
 assert.deepEqual(inject, ['webServer'], 'tools must not be a hard requirement: a profile without it would lose the panel')
 
@@ -114,13 +135,13 @@ const call = (action: string, body: unknown = undefined, extraHeaders = {}) => n
     host: '127.0.0.1',
     port: bridgePort,
     method: body === undefined ? 'GET' : 'POST',
-    path: `/clash-verge/api/${action}`,
+    path: `/traffic-accounting/api/${action}`,
     agent: false,
     headers: {
       accept: 'application/json',
       connection: 'close',
       ...(payload === undefined ? {} : { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) }),
-      ...(payload === undefined || apiToken === '' ? {} : { 'x-clash-verge-token': apiToken }),
+      ...(payload === undefined || apiToken === '' ? {} : { 'x-traffic-accounting-token': apiToken }),
       ...extraHeaders,
     },
   }, (response) => {
@@ -137,6 +158,10 @@ const call = (action: string, body: unknown = undefined, extraHeaders = {}) => n
   request.setTimeout(8000, () => request.destroy(new Error(`api ${action} timed out`)))
   request.end(payload)
 })
+
+assert.equal((await call('state', undefined, { host: 'accounting.example' })).status, 200)
+assert.equal((await call('state', undefined, { host: 'legacy.example' })).status, 403, 'new trusted hosts take precedence')
+assert.equal((await call('state', undefined, { host: 'untrusted.example' })).status, 403)
 
 /** A raw CONNECT, so an impossible authority reaches the proxy unchanged. */
 const connectTo = (proxyPort: number, authority: string) => new Promise<string>((resolve) => {
@@ -307,7 +332,7 @@ await check('api: a cross-site POST cannot change the mode', async () => {
 })
 
 await check('api: a same-origin POST with a wrong token is refused', async () => {
-  const { status } = await call('mode', { mode: 'direct' }, { 'x-clash-verge-token': 'not-the-panel-token' })
+  const { status } = await call('mode', { mode: 'direct' }, { 'x-traffic-accounting-token': 'not-the-panel-token' })
   assert.equal(status, 403)
 })
 
@@ -350,6 +375,10 @@ await check('config: a SOCKS5 upstream is accepted and reports its protocol', as
   assert.equal(payload.upstream.protocol, 'socks5')
   assert.equal(payload.upstream.tunnel, 'native')
   assert.equal(payload.upstream.url, 'socks5://alice:***@127.0.0.1:1080', 'the password never reaches the panel')
+  const masked = payload.upstream.configured
+  const saved = await call('config', { upstream: masked })
+  assert.equal(saved.status, 200)
+  assert.equal(JSON.parse(readFileSync(stateFile, 'utf8')).upstream, 'socks5://alice:s3cret@127.0.0.1:1080')
 })
 
 await check('config: an unusable upstream is rejected without replacing the stored one', async () => {

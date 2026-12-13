@@ -61,7 +61,7 @@ vm.runInThisContext(fs.readFileSync(new URL('../lib/client.js', import.meta.url)
 
 assert.equal(loaded.length, 1, 'the bundle must register exactly one module')
 const entry = loaded[0]
-assert.equal(entry.id, 'dsh-clash-verge')
+assert.equal(entry.id, 'dsh-traffic-accounting')
 assert.equal(typeof entry.factory, 'function')
 
 const module_ = entry.factory((specifier) => {
@@ -69,7 +69,7 @@ const module_ = entry.factory((specifier) => {
   throw new Error(`the bundle may only require platform modules, got "${specifier}"`)
 })
 
-assert.equal(module_.name, 'clash-verge')
+assert.equal(module_.name, 'traffic-accounting')
 assert.deepEqual(module_.inject, ['slots'])
 assert.equal(typeof module_.apply, 'function')
 
@@ -99,11 +99,11 @@ assert.equal(registered.length, 2)
 
 const [panel, icon] = registered
 assert.equal(panel.options.name, 'main')
-assert.equal(panel.options.key, 'clash-verge', 'the panel key is what the sidebar row addresses')
+assert.equal(panel.options.key, 'traffic-accounting', 'the panel key is what the sidebar row addresses')
 assert.equal(typeof panel.component, 'function')
 
 assert.equal(icon.options.name, 'sidebar.panellist')
-assert.equal(icon.options.id, 'clash-verge')
+assert.equal(icon.options.id, 'traffic-accounting')
 assert.equal(icon.options.order, 30)
 assert.equal(typeof icon.options.label, 'function')
 assert.equal(typeof icon.options.label(), 'string')
@@ -116,7 +116,7 @@ assert.match(iconMarkup, /width="16"/)
 // Before its first poll returns, the panel renders a placeholder; that path must not throw.
 const panelMarkup = renderToStaticMarkup(React.createElement(panel.component, {}))
 assert.ok(panelMarkup.length > 0)
-assert.match(panelMarkup, /正在连接出口代理/)
+assert.match(panelMarkup, /正在加载流量统计/)
 
 console.log('ok    bundle contract')
 console.log('ok    slot registrations: main + sidebar.panellist')

@@ -281,17 +281,17 @@ export function parseSubscription(text: string) {
     if (match === null) continue
     const scheme = match[1].toLowerCase()
     if (FOREIGN_SCHEMES.has(scheme)) {
-      skipped.push({ name: line.slice(0, 24), reason: UNSUPPORTED.get(scheme) ?? `${scheme} is not implemented` })
+      skipped.push({ name: `${scheme} node`, reason: UNSUPPORTED.get(scheme) ?? `${scheme} is not implemented` })
       continue
     }
     if (!URI_SCHEMES.has(scheme)) {
-      skipped.push({ name: line.slice(0, 24), reason: `unknown scheme "${scheme}"` })
+      skipped.push({ name: `${scheme} node`, reason: `unknown scheme "${scheme}"` })
       continue
     }
     const hash = line.indexOf('#')
     const target = hash === -1 ? line : line.slice(0, hash)
     const label = hash === -1 ? '' : decodeURIComponent(line.slice(hash + 1))
-    if (!add(label, target)) skipped.push({ name: label || line.slice(0, 24), reason: 'incomplete or duplicate' })
+    if (!add(label, target)) skipped.push({ name: label || `${scheme} node`, reason: 'incomplete or duplicate' })
   }
   return { nodes, skipped, format }
 }
@@ -316,7 +316,7 @@ export async function fetchSubscription(url: string, options: { timeoutMs?: numb
         port: target.port === '' ? (secure ? 443 : 80) : Number(target.port),
         path: `${target.pathname}${target.search}`,
         method: 'GET',
-        headers: { accept: '*/*', 'user-agent': 'dsh-clash-verge/0.1', connection: 'close' },
+        headers: { accept: '*/*', 'user-agent': 'dsh-traffic-accounting/0.1', connection: 'close' },
         servername: secure ? target.hostname : undefined,
       }
       : {
@@ -327,7 +327,7 @@ export async function fetchSubscription(url: string, options: { timeoutMs?: numb
         path: target.href,
         headers: {
           accept: '*/*',
-          'user-agent': 'dsh-clash-verge/0.1',
+          'user-agent': 'dsh-traffic-accounting/0.1',
           host: target.host,
           connection: 'close',
         },

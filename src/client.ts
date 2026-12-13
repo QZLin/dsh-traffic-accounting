@@ -1,14 +1,14 @@
 /**
- * dsh-clash-verge, browser half.
+ * dsh-traffic-accounting, browser half.
  *
- * A left-sidebar panel shaped like Clash Verge's own: the presets on top, live throughput in the
- * middle, and the traffic report underneath. It holds no state of its own — every number comes from
- * the host's `/clash-verge/api/state`, which is the process that actually routes and counts.
+ * A persistent traffic accounting panel with cumulative totals, destinations and optional egress
+ * controls. Every reported number comes from
+ * the host's `/traffic-accounting/api/state`, which is the process that actually routes and counts.
  *
  * Delivered as a hand-written bundle (the loader contract is the `__ModuleLoader__.load` wrapper and
  * a CommonJS `module.exports`), preserved by the TypeScript compiler.
  *
- * @module dsh-clash-verge/client
+ * @module dsh-traffic-accounting/client
  */
 
 interface ModuleLoader {
@@ -18,14 +18,14 @@ interface ModuleLoader {
 interface Window { __ModuleLoader__: ModuleLoader }
 
 window.__ModuleLoader__.load({
-  id: 'dsh-clash-verge',
+  id: 'dsh-traffic-accounting',
   factory: (require) => {
     const module: { exports: { name?: string; inject?: string[]; apply?: (ctx: any) => void } } = { exports: {} }
     const exports = module.exports
 
     const React = require('react')
     const h = React.createElement
-    const PANEL_ID = 'clash-verge'
+    const PANEL_ID = 'traffic-accounting'
 
     const C = {
       text: 'var(--dsw-alias-label-primary, #e6e6e6)',
@@ -181,7 +181,8 @@ window.__ModuleLoader__.load({
             h('th', { style: headStyle }, '目标'),
             h('th', { style: { ...headStyle, textAlign: 'right' } }, '下行'),
             h('th', { style: { ...headStyle, textAlign: 'right' } }, '上行'),
-            h('th', { style: { ...headStyle, textAlign: 'right' } }, '请求'),
+            h('th', { style: { ...headStyle, textAlign: 'right' } }, '总流量'),
+            h('th', { style: { ...headStyle, textAlign: 'right' } }, '事务/隧道'),
             h('th', { style: headStyle }, '路由'),
             h('th', { style: { ...headStyle, textAlign: 'right' } }, '最近'),
           ),
@@ -191,6 +192,7 @@ window.__ModuleLoader__.load({
             h('td', { style: { ...cellStyle, maxWidth: 320, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: host.host }, host.host),
             h('td', { style: { ...cellStyle, textAlign: 'right', color: C.down } }, formatBytes(host.down)),
             h('td', { style: { ...cellStyle, textAlign: 'right', color: C.up } }, formatBytes(host.up)),
+            h('td', { style: { ...cellStyle, textAlign: 'right' } }, formatBytes(host.up + host.down)),
             h('td', { style: { ...cellStyle, textAlign: 'right', color: C.text2 } }, String(host.req)),
             h('td', { style: cellStyle },
               h('span', {
@@ -277,8 +279,8 @@ window.__ModuleLoader__.load({
       const call = React.useCallback(async (action, body) => {
         const headers = body === undefined
           ? { accept: 'application/json' }
-          : { 'content-type': 'application/json', 'x-clash-verge-token': tokenRef.current }
-        const response = await fetch('/clash-verge/api/' + action, body === undefined
+          : { 'content-type': 'application/json', 'x-traffic-accounting-token': tokenRef.current }
+        const response = await fetch('/traffic-accounting/api/' + action, body === undefined
           ? { method: 'GET', headers }
           : { method: 'POST', headers, body: JSON.stringify(body) })
         const payload = await response.json().catch(() => ({ ok: false, error: 'invalid response' }))
@@ -320,7 +322,7 @@ window.__ModuleLoader__.load({
       }
 
       if (view === null) {
-        return h('div', { style: { padding: 24, color: C.text3, fontSize: 13 } }, error || '正在连接出口代理…')
+        return h('div', { style: { padding: 24, color: C.text3, fontSize: 13 } }, error || '正在加载流量统计…')
       }
 
       const stats = view.stats
@@ -335,8 +337,8 @@ window.__ModuleLoader__.load({
         // Header
         h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', gap: 12, justifyContent: 'space-between' } },
           h('div', null,
-            h('div', { style: { fontSize: 17, fontWeight: 600, letterSpacing: '0.01em' } }, '出口模式'),
-            h('div', { style: { fontSize: 12, color: C.text3, marginTop: 4 } }, '本机回环统计代理 · DSH 自身出网路由'),
+            h('div', { style: { fontSize: 17, fontWeight: 600, letterSpacing: '0.01em' } }, '流量统计'),
+            h('div', { style: { fontSize: 12, color: C.text3, marginTop: 4 } }, 'Traffic Accounting · 持久化字节统计 · 可选网络出口'),
           ),
           h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
             h(Pill, { accent: view.proxy.installed, bad: view.proxy.envOnly }, view.proxy.installed
@@ -356,23 +358,13 @@ window.__ModuleLoader__.load({
           ? null
           : h('div', { style: { ...CARD, borderColor: C.bad, color: C.bad, fontSize: 12 } }, error),
 
-        // Presets
-        h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap' } },
-          view.modes.map(mode => h(ModeCard, {
-            key: mode.id,
-            mode,
-            active: mode.id === view.mode,
-            busy: busy === 'mode',
-            onClick: () => { if (mode.id !== view.mode) void run('mode', 'mode', { mode: mode.id }) },
-          })),
-        ),
-
         // Live numbers
         h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap' } },
+          h(Stat, { label: '累计总流量', value: formatBytes(totals.up + totals.down), hint: '自上次清零起 · 重启保留' }),
+          h(Stat, { label: '累计下行', value: formatBytes(totals.down), hint: '起始时间 ' + new Date(stats.startedAt).toLocaleString() }),
+          h(Stat, { label: '累计上行', value: formatBytes(totals.up), hint: totals.req + ' 个代理事务/隧道' }),
           h(Stat, { label: '实时下行', value: formatRate(stats.rate.down), hint: '近 5 秒均值' }),
           h(Stat, { label: '实时上行', value: formatRate(stats.rate.up), hint: '近 5 秒均值' }),
-          h(Stat, { label: '累计下行', value: formatBytes(totals.down), hint: '自 ' + ago(stats.startedAt) + ' 起' }),
-          h(Stat, { label: '累计上行', value: formatBytes(totals.up), hint: totals.req + ' 个请求' }),
           h(Stat, {
             label: '活动连接',
             value: String(stats.connections.live),
@@ -381,7 +373,22 @@ window.__ModuleLoader__.load({
         ),
 
         // Chart
-        h('div', CARD, h(Sparkline, { buckets: stats.buckets })),
+        h('div', CARD, h('div', { style: CARD_TITLE }, '最近 180 秒流量'), h(Sparkline, { buckets: stats.buckets }), h('p', { style: { fontSize: 11, color: C.text3 } }, '累计流量自上次清零起保留，重启后恢复；仅保留最近 180 秒曲线。活动连接重启后归零。HTTPS 隧道内的独立请求不可见。')),
+
+        // Hosts
+        h('div', CARD,
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
+            h('div', { style: CARD_TITLE }, '目标主机 Top 20'),
+            h('button', {
+              type: 'button',
+              onClick: () => void run('reset', 'reset', {}),
+              disabled: busy !== '',
+              style: { fontSize: 11, color: C.text2, background: 'transparent', border: '1px solid ' + C.border, borderRadius: 6, padding: '3px 9px', cursor: 'pointer' },
+            }, busy === 'reset' ? '清零中…' : '清零统计'),
+          ),
+          h(HostTable, { hosts: stats.hosts }),
+          h('p', { style: { fontSize: 11, color: C.text3 } }, '主机路由为最近一次实际路由；主机字节为累计值。HTTP 统计正文，CONNECT 统计转发流；绕过代理的流量不计入。'),
+        ),
 
         // Split + routes
         h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap' } },
@@ -401,18 +408,16 @@ window.__ModuleLoader__.load({
           ),
         ),
 
-        // Hosts
-        h('div', CARD,
-          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
-            h('div', { style: CARD_TITLE }, '目标主机 Top 20'),
-            h('button', {
-              type: 'button',
-              onClick: () => void run('reset', 'reset', {}),
-              disabled: busy !== '',
-              style: { fontSize: 11, color: C.text2, background: 'transparent', border: '1px solid ' + C.border, borderRadius: 6, padding: '3px 9px', cursor: 'pointer' },
-            }, busy === 'reset' ? '清零中…' : '清零统计'),
-          ),
-          h(HostTable, { hosts: stats.hosts }),
+        h('div', { style: CARD_TITLE }, '网络出口 / Network Egress'),
+        // Presets
+        h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap' } },
+          view.modes.map(mode => h(ModeCard, {
+            key: mode.id,
+            mode,
+            active: mode.id === view.mode,
+            busy: busy === 'mode',
+            onClick: () => { if (mode.id !== view.mode) void run('mode', 'mode', { mode: mode.id }) },
+          })),
         ),
 
         // Nodes and subscription
@@ -549,11 +554,11 @@ window.__ModuleLoader__.load({
         name: 'sidebar.panellist',
         id: PANEL_ID,
         order: 30,
-        label: () => '出口模式',
+        label: () => '流量统计',
       }, PanelIcon))
     }
 
-    exports.name = 'clash-verge'
+    exports.name = 'traffic-accounting'
     exports.inject = ['slots']
     exports.apply = apply
     return module.exports

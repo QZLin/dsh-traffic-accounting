@@ -1,0 +1,18 @@
+/** A self-signed certificate for the fake trojan listener (throwaway, test-only). */
+export const TEST_CERT = `-----BEGIN CERTIFICATE-----
+MIIBPDCB5KADAgECAhQFhi+5uIlOoEdAsPorHEdixgmHaTAKBggqhkjOPQQDAjAf
+MR0wGwYDVQQDDBRkc2gtY2xhc2gtdmVyZ2UgdGVzdDAeFw0yNjExMDkwOTIxMDZa
+Fw0zNjExMDcwOTIxMDZaMB8xHTAbBgNVBAMMFGRzaC1jbGFzaC12ZXJnZSB0ZXN0
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAENroyB/KU9cW2zV4qKM/ibkjN3Thg
+fbSQ9k5UyRN9KAHGF+nF2EOdJSSNviwFca4emRp6tTkdvE+yVCgWGIvV+jAKBggq
+hkjOPQQDAgNHADBEAiAfjIYy430UyQ22BWp5efDjmAKgFucZhmNg98Wd2YQadwIg
+MPOO+f/vXTFvzBPuH8av+rqBZ4MmDEToWwgpsWf9uYk=
+-----END CERTIFICATE-----
+`
+export const TEST_KEY = `-----BEGIN EC PRIVATE KEY-----
+MHcCAQEEIO3f2MuTlZBgn96aHR9PR08o7rM5w0RHvA3exWm1myqdoAoGCCqGSM49
+AwEHoUQDQgAENroyB/KU9cW2zV4qKM/ibkjN3ThgfbSQ9k5UyRN9KAHGF+nF2EOd
+JSSNviwFca4emRp6tTkdvE+yVCgWGIvV+g==
+-----END EC PRIVATE KEY-----
+`
+

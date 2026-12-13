@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import http from 'node:http'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
@@ -165,8 +166,8 @@ test('plugin unload, restart, API reset and second restart preserve the expected
         let payload
         let status
         const req = Readable.from([])
-        Object.assign(req, { method: token ? 'POST' : 'GET', url: `/clash-verge/api/${action}`,
-          headers: { host: 'localhost', ...(token ? { 'x-clash-verge-token': token, 'content-type': 'application/json' } : {}) } })
+        Object.assign(req, { method: token ? 'POST' : 'GET', url: `/traffic-accounting/api/${action}`,
+          headers: { host: 'localhost', ...(token ? { 'x-traffic-accounting-token': token, 'content-type': 'application/json' } : {}) } })
         await route.handler(req, { writeHead(code) { status = code }, end(text) { payload = JSON.parse(text) } })
         assert.equal(status, 200)
         return payload
@@ -186,19 +187,88 @@ test('plugin unload, restart, API reset and second restart preserve the expected
     })
     req.on('error', reject)
   })
+  const activeTunnel = net.connect(initial.proxy.port, '127.0.0.1')
+  t.after(() => activeTunnel.destroy())
+  await new Promise<void>((resolve, reject) => {
+    activeTunnel.once('data', chunk => { assert.match(chunk.toString(), /200 Connection Established/); resolve() })
+    activeTunnel.once('error', reject)
+    activeTunnel.write(`CONNECT 127.0.0.1:${(origin.address() as import('node:net').AddressInfo).port} HTTP/1.1\r\nHost: localhost\r\n\r\n`)
+  })
   const before = await first.call()
-  assert.equal(before.stats.totals.req, 1)
+  assert.equal(before.stats.totals.req, 2)
+  assert.equal(before.stats.connections.live, 1)
   assert.ok(before.stats.totals.down > 0)
   await first.close()
   const second = await mount()
   const resumed = await second.call()
+  assert.notEqual(resumed.token, initial.token, 'panel token rotates on restart')
   assert.deepEqual(resumed.stats.totals, before.stats.totals)
-  assert.deepEqual(resumed.stats.connections, { total: 1, live: 0 })
+  assert.deepEqual(resumed.stats.connections, { total: 2, live: 0 })
   await second.call('reset', resumed.token)
-  const file = path.join(dir, '.dsh', 'storages', 'clash-verge', 'stats.json')
+  const file = path.join(dir, '.dsh', 'storages', 'traffic-accounting', 'stats.json')
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).stats.totals.req, 0)
   await second.close()
   const third = await mount()
   assert.equal((await third.call()).stats.totals.req, 0)
   await third.close()
+})
+
+
+test('fallback and blocked updates alone flush periodically and on close', async t => {
+  const f = fixture(t, 10)
+  const first = f.make()
+  first.store.start()
+  first.fallback.count = 1
+  first.fallback.lastHost = 'fallback.example'
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).fallback.count, 1)
+  first.blocked.count = 2
+  first.blocked.lastAt = 123
+  first.store.close()
+  const second = f.make()
+  assert.equal(second.blocked.count, 2)
+  assert.equal(second.blocked.lastAt, 123)
+  assert.equal(second.recorder.snapshot().totals.req, 0)
+})
+
+test('trusted host migration precedence and legacy API/token alias remain protected', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'traffic-accounting-auth-'))
+  const previous = { HOME: process.env.HOME, TRAFFIC_ACCOUNTING_TRUSTED_HOSTS: process.env.TRAFFIC_ACCOUNTING_TRUSTED_HOSTS, CLASH_VERGE_TRUSTED_HOSTS: process.env.CLASH_VERGE_TRUSTED_HOSTS }
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    rmSync(root, { recursive: true, force: true })
+  })
+  for (const [modern, legacy, accepted] of [[undefined, 'legacy.example', 'legacy.example'], ['', 'legacy.example', 'localhost'], ['modern.example', 'legacy.example', 'modern.example']]) {
+    process.env.HOME = root
+    if (modern === undefined) delete process.env.TRAFFIC_ACCOUNTING_TRUSTED_HOSTS
+    else process.env.TRAFFIC_ACCOUNTING_TRUSTED_HOSTS = modern
+    process.env.CLASH_VERGE_TRUSTED_HOSTS = legacy
+    const routes = [], disposers = []
+    const ctx = { logger: { info() {}, warn() {} }, effect(factory) { disposers.push(factory()) }, webServer: { register(value) { routes.push(value); return () => {} } } }
+    await apply(ctx)
+    try {
+      await assert.rejects(apply(ctx), /storage is locked/)
+      assert.equal(routes[0].handler, routes[1].handler)
+      const call = async (host, mutationToken: string = undefined, site = 'same-origin') => {
+        let status, payload
+        const req = Readable.from(mutationToken ? [Buffer.from('{}')] : [])
+        Object.assign(req, { method: mutationToken ? 'POST' : 'GET', url: `/clash-verge/api/${mutationToken ? 'reset' : 'state'}`,
+          headers: { host, 'sec-fetch-site': site, ...(mutationToken ? { 'content-type': 'application/json', 'x-clash-verge-token': mutationToken } : {}) } })
+        await routes[0].handler(req, { writeHead(value) { status = value }, end(text) { payload = JSON.parse(text) } })
+        return { status, payload }
+      }
+      const state = await call(accepted)
+      assert.equal(state.status, 200)
+      assert.equal((await call(accepted, state.payload.token)).status, 200)
+      assert.equal((await call(accepted, 'stale')).status, 403)
+      assert.equal((await call(accepted, state.payload.token, 'cross-site')).status, 403)
+      if (modern !== undefined) assert.equal((await call('legacy.example')).status, 403)
+      assert.equal((await call('untrusted.example')).status, 403)
+    } finally {
+      for (const dispose of disposers) if (typeof dispose === 'function') await dispose()
+    }
+  }
 })

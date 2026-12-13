@@ -1,27 +1,7 @@
-/**
- * dsh-clash-verge, host half.
- *
- * A Clash Verge-shaped egress panel for the harness itself: three presets that decide how this
- * process's outbound traffic leaves the machine, one loopback proxy that measures all of it, and a
- * report the Web UI renders.
- *
- * Why a local proxy instead of talking to Clash's own API: the harness's traffic is what needs a
- * mode, not the machine's. Pointing every request at one loopback proxy puts the routing decision —
- * and therefore the byte counts — in this process, where a preset can be one callback and the
- * report can be truthful per host, per mode, and per route actually taken.
- *
- * The proxy is only half of it. Node's `fetch` ignores proxy environment variables, so a mode that
- * does not install `@deepseek-ai/dsh-http-proxy`'s policy would leave the model's own requests
- * direct while `curl` in a shell went through Clash. The policy is therefore installed from a
- * synthetic environment on every mode change and disposed back to the launcher's own policy on
- * `off`, which is also what makes switching safe at runtime: children resolve their proxy at spawn
- * time, so the change reaches the next command, not the running one.
- *
- * @module dsh-clash-verge
- */
+/** Persistent byte-level traffic accounting and optional network egress for DeepSeek Harness. */
 
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import net from 'node:net'
 import os from 'node:os'
@@ -30,11 +10,12 @@ import { pathToFileURL } from 'node:url'
 
 import { createProxyServer, createRecorder, isLoopbackHost, isPrivateHost, normalizeHost, parseAuthority } from './proxy.js'
 import { fetchSubscription, parseSubscription, type SubscriptionNode, type SkippedNode } from './subscription.js'
-import { createStatisticsStore } from './statistics.js'
+import { createStatisticsStore, validateStatistics } from './statistics.js'
+import { acquireWriterLock, atomicWrite, migrateStorage, validateState } from './storage.js'
 import { parseUpstream } from './upstream.js'
 
 /** Cordis plugin name. */
-export const name = 'clash-verge'
+export const name = 'traffic-accounting'
 
 /**
  * Services this plugin contributes to: the HTTP surface it cannot work without.
@@ -45,6 +26,15 @@ export const name = 'clash-verge'
  * which activates only once the registry exists.
  */
 export const inject = ['webServer']
+
+function maskUrl(value: string) {
+  try {
+    const url = new URL(value)
+    if (url.username) url.username = '***'
+    if (url.password) url.password = '***'
+    return url.href
+  } catch { return '' }
+}
 
 /** The presets, in the order the panel lists them. */
 export const MODES = [
@@ -258,14 +248,14 @@ async function importFromProfile(baseDir, specifier) {
 export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
   const log = (message) => {
     try {
-      ctx.logger?.info?.(`[clash-verge] ${message}`)
+      ctx.logger?.info?.(`[traffic-accounting] ${message}`)
     } catch {
       // A logger that throws must not break routing.
     }
   }
   const warn = (message) => {
     try {
-      ctx.logger?.warn?.(`[clash-verge] ${message}`)
+      ctx.logger?.warn?.(`[traffic-accounting] ${message}`)
     } catch {
       // Same.
     }
@@ -281,15 +271,23 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
   } catch {
     // Not injected: fall back to cwd, then to the profile-level resolution base.
   }
-  const storageDir = path.join(os.homedir(), '.dsh', 'storages', 'clash-verge')
+  const storageDir = path.join(os.homedir(), '.dsh', 'storages', 'traffic-accounting')
+  const releaseWriter = acquireWriterLock(storageDir)
+  let closePlugin: (() => Promise<void>) | undefined
+  try {
+  migrateStorage(storageDir, path.join(os.homedir(), '.dsh', 'storages', 'clash-verge'), validateStatistics, log, warn)
   const stateFile = path.join(storageDir, 'state.json')
 
   const loadState = () => {
     let stored = {}
     try {
-      if (existsSync(stateFile)) stored = JSON.parse(readFileSync(stateFile, 'utf8'))
+      if (existsSync(stateFile)) {
+        const data = JSON.parse(readFileSync(stateFile, 'utf8'))
+        validateState(data)
+        stored = data
+      }
     } catch (error) {
-      warn(`ignoring unreadable state file: ${error.message}`)
+      warn('Ignoring unreadable state file; check JSON schema and storage permissions.')
     }
     const merged = { ...DEFAULTS, ...config, ...stored }
     if (!MODE_IDS.has(merged.mode)) merged.mode = 'off'
@@ -313,9 +311,7 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
   const state = loadState()
   const persist = () => {
     try {
-      mkdirSync(storageDir, { recursive: true })
-      const temporary = `${stateFile}.${process.pid}.tmp`
-      writeFileSync(temporary, `${JSON.stringify({
+      atomicWrite(stateFile, `${JSON.stringify({
         mode: state.mode,
         upstream: state.upstream,
         bypass: state.bypass,
@@ -325,7 +321,6 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
         selected: state.selected,
         subscription: state.subscription,
       }, null, 2)}\n`)
-      renameSync(temporary, stateFile)
     } catch (error) {
       warn(`cannot persist state: ${error.message}`)
     }
@@ -348,9 +343,9 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
    * cannot *read* a response, so it can never learn the token it would need to mutate anything.
    */
   const apiToken = randomUUID()
-  /** Extra hosts, besides loopback, allowed to talk to this API (see `CLASH_VERGE_TRUSTED_HOSTS`). */
+  /** Extra hosts, besides loopback, allowed to talk to this API (see `TRAFFIC_ACCOUNTING_TRUSTED_HOSTS`). */
   const trustedHosts = new Set(
-    String(process.env.CLASH_VERGE_TRUSTED_HOSTS ?? '')
+    String(process.env.TRAFFIC_ACCOUNTING_TRUSTED_HOSTS ?? process.env.CLASH_VERGE_TRUSTED_HOSTS ?? '')
       .split(',')
       .map(entry => normalizeHost(entry))
       .filter(entry => entry !== ''),
@@ -431,6 +426,7 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
     return 'direct'
   }
 
+  let timer: ReturnType<typeof setInterval> | undefined
   const server = createProxyServer({
     recorder,
     route: routeFor,
@@ -443,6 +439,28 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
     },
     log: warn,
   })
+
+  let closed = false
+  closePlugin = async () => {
+    if (closed) return
+    closed = true
+    clearInterval(timer)
+    const stopped = new Promise(resolve => server.close(() => resolve(undefined)))
+    await server.destroyProxyConnections()
+    try {
+      if (disposedPolicy !== undefined) await disposedPolicy()
+    } catch (error) {
+      warn(`disposing the proxy policy failed: ${error.message}`)
+    }
+    policyFallbackEnv?.()
+    try {
+      await stopped
+      statistics.close()
+    } finally {
+      process.removeListener('exit', releaseWriter)
+      releaseWriter()
+    }
+  }
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
@@ -600,7 +618,7 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
         url: upstream?.url ?? '',
         protocol: upstream?.protocol ?? '',
         tunnel: upstream?.tunnel ?? '',
-        configured: state.upstream,
+        configured: parseUpstream(state.upstream)?.url ?? '',
         detectedPort: clash.mixedPort,
         detectedSource: clash.source,
         source: upstreamSource(),
@@ -641,14 +659,14 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
         }
       }),
       selected: state.selected,
-      subscription: state.subscription,
+      subscription: { ...state.subscription, url: maskUrl(state.subscription.url) },
       bypass: state.bypass,
       intranetSuffixes: state.intranetSuffixes,
       globalFailClosed: state.globalFailClosed,
       fallback,
       blocked,
       token: apiToken,
-      stats: recorder.snapshot({ history: 120, top: 20 }),
+      stats: recorder.snapshot({ history: 180, top: 20 }),
       serverTime: Date.now(),
     }
   }
@@ -668,7 +686,8 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
       chunks.push(chunk)
     }
     if (size === 0) return {}
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) }
+    catch { throw new Error('invalid JSON request body') }
   }
 
   /**
@@ -676,7 +695,7 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
    *
    * Three facts, each of which a cross-site page cannot fake:
    * - `sec-fetch-site` is set by the browser itself; anything but same-origin is refused.
-   * - `host` must name this machine (loopback) or a host listed in `CLASH_VERGE_TRUSTED_HOSTS`.
+   * - `host` must name this machine (loopback) or a host listed in `TRAFFIC_ACCOUNTING_TRUSTED_HOSTS`.
    *   This is what stops DNS rebinding: `evil.example` resolving to 127.0.0.1 still sends
    *   `Host: evil.example`, so every "same-origin" test downstream would otherwise pass.
    * - `origin`, when present, must be the origin the request is addressed to.
@@ -708,7 +727,7 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
    */
   const handleApi = async (req, res) => {
     const pathname = new URL(req.url ?? '/', 'http://x').pathname
-    const action = pathname.slice('/clash-verge/api'.length).replace(/^\/+/, '').replace(/\/+$/, '')
+    const action = pathname.slice((pathname.startsWith('/clash-verge/api') ? '/clash-verge/api' : '/traffic-accounting/api').length).replace(/^\/+/, '').replace(/\/+$/, '')
     if (!isTrustedRequest(req)) {
       json(res, 403, { ok: false, error: 'this API only answers same-origin requests from this machine' })
       return
@@ -722,7 +741,7 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
           json(res, 415, { ok: false, error: 'content-type must be application/json' })
           return
         }
-        if (String(req.headers['x-clash-verge-token'] ?? '') !== apiToken) {
+        if (String(req.headers['x-traffic-accounting-token'] ?? req.headers['x-clash-verge-token'] ?? '') !== apiToken) {
           json(res, 403, { ok: false, error: 'missing or stale panel token; reload the panel' })
           return
         }
@@ -755,7 +774,7 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
           })
           return
         }
-        if (typeof body.upstream === 'string') state.upstream = body.upstream.trim()
+        if (typeof body.upstream === 'string' && body.upstream.trim() !== parseUpstream(state.upstream)?.url) state.upstream = body.upstream.trim()
         if (Array.isArray(body.bypass)) {
           state.bypass = body.bypass.filter(entry => typeof entry === 'string' && entry.trim() !== '').map(entry => entry.trim())
         }
@@ -775,7 +794,8 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
           json(res, 400, { ok: false, error: 'url is required' })
           return
         }
-        const url = body.url.trim()
+        // A masked URL returned to the panel must not replace the stored credentials on refresh.
+        const url = body.url.trim() === maskUrl(state.subscription.url) ? state.subscription.url : body.url.trim()
         if (url === '') {
           state.nodes = []
           state.selected = ''
@@ -874,12 +894,14 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
     }
   }
 
-  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/clash-verge/api', handler: handleApi }), 'clash-verge: api route')
+  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/clash-verge/api', handler: handleApi }), 'traffic-accounting: legacy API alias')
+
+  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/traffic-accounting/api', handler: handleApi }), 'traffic-accounting: api route')
 
   const tool = {
     name: 'egress_mode',
     description:
-      'Switch this harness session\'s outbound network mode and read its traffic report. '
+      'Switch this harness process\'s outbound network mode and read its traffic report. '
       + 'Modes: "off" (leave the launch environment alone), "direct" (everything direct, still counted), '
       + '"external" (public hosts through the upstream proxy, intranet and loopback direct), '
       + '"global" (everything except loopback through the upstream proxy — use when an intranet target must be '
@@ -931,7 +953,7 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
           `出口模式：${label?.title ?? next}（${label?.subtitle ?? ''}）`,
           `上游：${view.upstream.url || '未配置'} ${healthText}`,
           `本地代理：${view.proxy.url}，策略：${view.proxy.installed ? '已安装' : view.proxy.envOnly ? '仅环境变量（子进程）' : '未接管'}`,
-          `累计：↓ ${formatBytes(totals.down)} ↑ ${formatBytes(totals.up)}，${totals.req} 个请求`,
+          `累计：↓ ${formatBytes(totals.down)} ↑ ${formatBytes(totals.up)}，${totals.req} 个代理事务/隧道`,
         ].join('\n'),
         upstream: view.upstream.url,
         upstreamReachable: view.upstream.reachable,
@@ -945,14 +967,14 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
   // has none.
   if (typeof ctx.inject === 'function') {
     ctx.inject(['tools'], (scoped) => {
-      scoped.effect(() => scoped.tools.register(tool), 'clash-verge: egress_mode tool')
+      scoped.effect(() => scoped.tools.register(tool), 'traffic-accounting: egress_mode tool')
     })
   } else {
     warn('this context has no inject(): the egress_mode tool is not registered')
   }
 
   let ticks = 0
-  const timer = setInterval(() => {
+  timer = setInterval(() => {
     ticks += 1
     void probe()
     // Under 'auto' the choice is only as good as the last measurement, so re-measure every minute.
@@ -960,29 +982,27 @@ export async function apply(ctx: any, config: Partial<PluginConfig> = {}) {
   }, 15_000)
   timer.unref?.()
   statistics.start()
+  // Register after the final statistics flush listener: retain ownership through exit persistence.
+  process.on('exit', releaseWriter)
 
   // Returned as an async disposer so the loader awaits it: cordis awaits async disposers
   // (`fiber.ts:69-73`, `:675-686`), and returning `undefined` around a floating promise would let
   // unloading finish before the policy is restored and the listener is closed.
-  ctx.effect(() => async () => {
-    clearInterval(timer)
-    try {
-      if (disposedPolicy !== undefined) await disposedPolicy()
-    } catch (error) {
-      warn(`disposing the proxy policy failed: ${error.message}`)
-    }
-    policyFallbackEnv?.()
-    await new Promise(resolve => server.close(() => resolve(undefined)))
-    statistics.close()
-  }, 'clash-verge: teardown')
+  ctx.effect(() => closePlugin, 'traffic-accounting: teardown')
+
 
   // Restoring a persisted mode is the point of persisting it, but a mode whose upstream is down at
   // boot must not take the session's own transport with it: probe first, then install.
   if (state.mode !== 'off') {
     await probe()
     if (state.mode !== 'direct' && !health.ok) {
-      warn(`upstream unreachable at startup (${health.error}); routing direct until it answers`)
+      warn(`upstream unreachable at startup (${health.error}); the configured fallback or fail-closed policy applies`)
     }
     await syncPolicy()
+  }
+  } catch (error) {
+    if (closePlugin) await closePlugin()
+    else releaseWriter()
+    throw error
   }
 }

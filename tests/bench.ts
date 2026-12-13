@@ -128,9 +128,9 @@ const proxyUpstream = createProxyServer({
 const proxyUpstreamPort = await listen(proxyUpstream)
 
 const paths = [
-  { label: '直连', port: originPort },
-  { label: '经代理（直连）', port: proxyDirectPort },
-  { label: '经代理 → 上游', port: proxyUpstreamPort },
+  { label: 'Direct', port: originPort },
+  { label: 'Proxy (direct)', port: proxyDirectPort },
+  { label: 'Proxy → upstream', port: proxyUpstreamPort },
 ]
 
 /**
@@ -228,17 +228,17 @@ const cpuPerGiB = (row) => {
   return `${((row.cpuMs / 1000) / (gib / 1000) * 1000).toFixed(0)} ms/GiB`
 }
 
-console.log(`\n回环实测 · ${ROUNDS} 轮交错取样取中位数 · Node ${process.versions.node}\n`)
-console.log(`### 批量传输（单次 ${(SIZE / 1024 / 1024).toFixed(0)} MiB）\n`)
-console.log('| 路径 | 吞吐 | 首字节 | 搬运 1 GiB 的 CPU |')
+console.log(`\nLoopback benchmark · ${ROUNDS} interleaved rounds, median · Node ${process.versions.node}\n`)
+console.log(`### Bulk transfer (each ${(SIZE / 1024 / 1024).toFixed(0)} MiB)\n`)
+console.log('| Path | Throughput | First byte | CPU per GiB |')
 console.log('| --- | --- | --- | --- |')
 for (const row of bulk) {
   console.log(`| ${row.label} | ${row.mbps.toFixed(0)} MiB/s | ${row.ttfb.toFixed(1)} ms | ${cpuPerGiB(row)} |`)
 }
 
 const baselineLatency = small[0].latency
-console.log(`\n### 小请求（${SMALL_COUNT} 次 ${(SMALL / 1024).toFixed(0)} KiB，keep-alive 单连接）\n`)
-console.log('| 路径 | 中位往返 | 请求/秒 | 相对直连 |')
+console.log(`\n### Small requests (${SMALL_COUNT} requests, ${(SMALL / 1024).toFixed(0)} KiB, one keep-alive connection)\n`)
+console.log('| Path | Median round trip | Requests/s | Relative to direct |')
 console.log('| --- | --- | --- | --- |')
 for (const row of small) {
   const delta = row === small[0] ? '—' : `+${(row.latency - baselineLatency).toFixed(2)} ms`
@@ -248,8 +248,8 @@ for (const row of small) {
 const expectMiB = (SIZE / 1024 / 1024) * (ROUNDS + 1)
 const directMiB = recorderDirect.snapshot({ history: 1 }).totals.down / 1024 / 1024
 const upstreamMiB = recorderUpstream.snapshot({ history: 1 }).totals.down / 1024 / 1024
-console.log(`\n计数核对：批量直连路径记 ${directMiB.toFixed(0)} MiB、上游路径 ${upstreamMiB.toFixed(0)} MiB，`
-  + `期望各 ≥ ${expectMiB.toFixed(0)} MiB（另含小请求）`)
+console.log(`\nCounter check: bulk direct recorded ${directMiB.toFixed(0)} MiB; upstream recorded ${upstreamMiB.toFixed(0)} MiB,`
+  + `expected each ≥ ${expectMiB.toFixed(0)} MiB (plus small requests)`)
 
 for (const server of [proxyDirect, proxyUpstream, origin, upstream]) server.closeAllConnections?.()
 await Promise.all([
