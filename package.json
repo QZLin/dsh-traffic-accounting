@@ -1,6 +1,6 @@
 {
   "name": "dsh-traffic-accounting",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "DSH proxy settings and persistent byte-level traffic analytics.",
   "license": "MIT",
   "private": true,
