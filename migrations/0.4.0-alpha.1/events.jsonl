@@ -5,3 +5,4 @@
 {"kind":"event","at":"2026-12-23T17:03:39.005Z","event":{"type":"check.done","result":{"check":"web","outcome":"pass","fingerprint":"","detail":"dsh web: http://127.0.0.1:45529/?token=<redacted>\n"}}}
 {"kind":"event","at":"2026-12-23T17:03:39.021Z","event":{"type":"tree.inspected","changed":true,"files":2}}
 {"kind":"event","at":"2026-12-23T17:03:43.621Z","event":{"type":"proposal.published","proposal":{"branch":"dsh-migrate/proposal","headSha":"dab89e49cf775dc2fa745b63f3be3f7b46adfe9f","pullRequest":{"number":5,"url":"https://github.com/QZLin/dsh-traffic-accounting/pull/5"},"draft":false}}}
+{"kind":"event","at":"2026-12-23T17:03:48.697Z","event":{"type":"pull-request.closed","number":5,"merged":true}}
